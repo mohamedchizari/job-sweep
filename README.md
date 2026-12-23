@@ -40,7 +40,7 @@ The tests need no settings of your own and no route to any job site:
 
 ```
 bash tests/run_all.sh
-python3 tests/mutate.py      # optional, about ten minutes: are the tests able to fail?
+python3 tests/mutate.py      # optional, a quarter of an hour or more: are the tests able to fail?
 ```
 
 ## Settings
@@ -54,7 +54,8 @@ and is not read.
 |---|---|
 | `pay_floor` | Dollars per year. A posting whose band tops out under it is dropped. A posting with no band passes. |
 | `metro.places` | The places that count as home. Each entry is a regular-expression fragment matched as a whole word, case-insensitive. List the nearest first: when a posting gives one pay range per place, the range read is the one labelled with the first listed place that labels a range (the lower top if that place labels two). |
-| `metro.accept_remote` | Optional, default `true`: a remote posting counts as home unless it names a place on the foreign list and no home-country mark. `false`: only a listed place counts. |
+| `metro.accept_remote` | Optional, default `true`: a remote posting counts as home unless it names a place on the foreign list and no home-country mark. `false`: only a listed place counts. When `true`, a posting filed under a place in the home country whose title or text says the role is remote also counts as remote (`docs/DESIGN.md` section 4). |
+| `metro.remote_wording` | Optional, none by default. Wording in a posting's text that says the role is remote, for employers whose own wording the built-in forms miss. Matched as whole words in any case, and taken as it stands. |
 | `metro.home_country`, `metro.foreign_places` | Optional. They replace the built-in word lists used to judge a remote posting. Home-country marks are matched with case as written ("US" is a mark, the word "us" is not); the foreign list in any case. |
 | `lane_titles` | Title fragments. They decide which detail pages are read (see `--lane` below). |
 | `junior_titles` | Optional. Replaces the built-in list of titles dropped whatever the band says. |
@@ -62,16 +63,16 @@ and is not read.
 | `title_gate` | Optional `pass` and `fail` word lists. Used only by `--delta`, never to filter. |
 | `employers` | Name to `{"ats": kind, "spec": text}`. The kinds are listed below. |
 | `candidates` | Optional. The same shape. Run only with `--candidates`: routes you have not yet seen answer. |
-| `weekly` | Optional `canary_url` and `second_pass_only` for `weekly_run.py`. The first pass runs without `--lane`, so a Workday or sitemap employer yields rows only if it is named in `second_pass_only`. |
+| `weekly` | Optional `canary_url` and `second_pass_only` for `weekly_run.py`. The first pass runs without `--lane`, so a Workday, Oracle or sitemap employer yields rows only if it is named in `second_pass_only`. |
 
 A two-letter state code in `metro.places` also matches ordinary words in a pay line: "or" and "in"
 are state codes. Add one only if you accept that.
 
 `--lane`: some lists carry no description, so the band and the clearance wording need one more
-request per posting. Workday and plain sitemaps are read that far only with `--lane`, and only for
+request per posting. Workday, Oracle and plain sitemaps are read that far only with `--lane`, and only for
 titles in the lane (a sitemap URL with no title in it has its page read for the title first); without it their rows are counted in the enumeration and cannot pass. iCIMS and
 Avature read every row's detail without `--lane`, and Eightfold the detail of every row that names
-a home place or a remote word; with it they read lane titles only. The SuccessFactors feed reads lane titles only, with or without the
+a home place or a remote word or whose title says remote; with it they read lane titles only. The SuccessFactors feed reads lane titles only, with or without the
 flag.
 
 ## Files
@@ -94,19 +95,19 @@ flag.
 
 | kind | spec | how it reads |
 |---|---|---|
-| `greenhouse` | board token | One list call. Pay comes from one more call per job, made for rows that name a home place or a remote word. |
+| `greenhouse` | board token | One list call. Pay comes from one more call per job, made for rows that name a home place or a remote word, or whose title or text says remote. |
 | `lever` | company slug | Paged list. |
 | `ashby` | board name | One list call with compensation. |
 | `workday` | `tenant\|wd5\|SiteName` | Paged POST, 20 rows a page. The description is on a detail endpoint. |
 | `icims` | subdomain | The public sitemap, then JSON-LD on each job page. |
-| `eightfold` | `host\|domain.com` | The search API, then a detail call for rows that name a home place or a remote word. |
+| `eightfold` | `host\|domain.com` | The search API, then a detail call for rows that name a home place or a remote word, or whose title says remote. |
 | `phenom_widget` | careers base URL | The site's own search POST. |
 | `avature` | slug or base URL | HTML result pages, then each job page: its JSON-LD, or its text when it has none. A board that links `FolderDetail` pages instead of `JobDetail` pages is read too. |
 | `successfactors_rss` | careers host | The site's RSS feed, then the job page for lane titles. |
 | `amazon` | `category\|query` | amazon.jobs search JSON, United States, up to 10,000 rows. |
 | `jibe` | careers host or base URL | The site's job list JSON, 100 rows a page, with each job's full description. |
-| `oracle` | `host\|siteNumber` | Oracle Recruiting Cloud's public list, then a detail call for lane titles. No offline test covers this adapter yet. |
-| `sitemap` | sitemap URL | A jobs sitemap. The title comes from the URL: `/<title-slug>/<id>/`, Workday's `/job/<place>/<Title-Slug>_<req>`, the `/job/<req>/<Title-Slug>` of some Phenom sites and six more shapes (`_sitemap_slug_row`); a `jobdetails?id=<req>` URL, or a `/jobs/<req>` URL whose req is one to four letters, an optional dash and four or more digits, carries none, and with `--lane` its page is read for it. A posting listed under several locale paths is read once. Then the job page for lane titles. |
+| `oracle` | `host\|siteNumber` | Oracle Recruiting Cloud's public list, then a detail call for lane titles. Its paging, lane filter and `--cap` have no offline test yet. |
+| `sitemap` | sitemap URL | A jobs sitemap. The title comes from the URL: `/<title-slug>/<id>/`, Workday's `/job/<place>/<Title-Slug>_<req>`, the `/job/<req>/<Title-Slug>` of some Phenom sites and six more shapes (`_sitemap_slug_row`); a `jobdetails?id=<req>` URL, or a `/jobs/<req>` URL whose req is one to four letters, an optional dash and four or more digits, carries none, and with `--lane` its page is read for it. A posting listed under several locale paths is read once. Then the job page for lane titles: its JSON-LD, or a Phenom page's own data when it has none. |
 | `unknown`, `unsupported`, `offlimits` | a note | Never fetched. The note is written under WALLS on every run, whatever `--only` and `--candidates` say. |
 
 ## Before you add an employer
@@ -164,10 +165,11 @@ own pages make.
   page's structured data when its words name a home place or remote; and a posting that was
   listed with no band can fall under the pay floor. `docs/DESIGN.md` section 12 lists the forms.
 - Bands are read in US dollars, and the place logic assumes a United States home. The built-in
-  word lists are blunt: "mexico" rejects "Remote - New Mexico", "assistant" drops "Assistant
-  Controller", and the foreign list is short, so "Remote - Portugal" passes as a home posting.
-- A Workday tenant answers at most 2,000 postings to one query. When a tenant reports exactly
-  2,000 and every page of that list answered, the scanner asks the same query again once per
+  word lists are blunt: "mexico" rejects "Remote - New Mexico" and keeps the title "Controller,
+  New Mexico (Remote)" from counting as remote, "assistant" drops "Assistant Controller", and the
+  foreign list is short, so "Remote - Portugal" passes as a home posting.
+- A Workday tenant answers at most 2,000 postings to one query. When a tenant reports 2,000
+  or more and every page of that list answered, the scanner asks the same query again once per
   value of one facet (and, for a value that is capped as well, once per value of a second facet,
   no deeper). That employer's note then gives the postings held beside the facet's own count, or
   says the list is longer when no facet can be used. The scanner cannot see a posting that has no
@@ -175,8 +177,8 @@ own pages make.
   complete. It says the list may still be longer when the two numbers differ, another usable
   facet counts more, a slice is still capped, or the split's bound is reached (no further query
   once its queries have returned 6,000 postings). A slice that is refused or fails ends the
-  split: it is named in the note and no further query is sent. A reported total above 2,000, or
-  a list of 2,000 with no total, is paged to 2,000 rows, flagged as stopped and not split.
+  split: it is named in the note and no further query is sent. A list that reports no total is
+  read to 2,000 rows at most; one that reaches that is flagged as stopped and not split.
 - Avature stops at 200 pages (twelve jobs to a page on a `JobDetail` board; on a `FolderDetail`
   board a page is the step the scanner works out from the board's first page, see
   `docs/DESIGN.md` section 7), Eightfold at 5,000 rows,

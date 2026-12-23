@@ -22,6 +22,7 @@ import argparse, csv, datetime, hashlib, html, ipaddress, json, os, re, socket, 
 from urllib.parse import urlsplit
 
 import sweep_settings
+from job_scanner import page_jobposting
 
 UA = dict(sweep_settings.HEADERS)
 PAUSE = 0.4
@@ -54,6 +55,9 @@ def validate_public_url(url):
         raise ValueError("URL must resolve only to public IP addresses")
 
 
+NO_SCRIPT = re.compile(r'(?is)<(script|style)[^>]*>.*?</\1>')
+
+
 def strip(h):
     """HTML to text that keeps line breaks, because the readers below work line by line."""
     h = html.unescape(h or '')
@@ -80,7 +84,8 @@ def jsonld(page):
 
 def get(url, sess):
     """(status, text) for one posting. The ATS's own JSON where the URL shows which ATS it is
-    (Greenhouse, Workday, Lever, Ashby); otherwise the page's JSON-LD; otherwise the page text."""
+    (Greenhouse, Workday, Lever, Ashby); otherwise the page's JSON-LD, or a Phenom page's own data when it
+    has none (job_scanner.page_jobposting); otherwise the page text."""
     m = re.search(r'greenhouse\.io/([A-Za-z0-9_]+)/jobs/(\d+)', url)
     if m:
         r = sess.get(f'https://boards-api.greenhouse.io/v1/boards/{m.group(1)}/jobs/{m.group(2)}?pay_transparency=true', headers=UA, timeout=30)
@@ -113,9 +118,9 @@ def get(url, sess):
         return f"BLOCKED: {e}", ""
     r = sess.get(url, headers=UA, timeout=30, allow_redirects=False)
     if r.status_code != 200: return r.status_code, ''
-    jp = jsonld(r.text)
-    if jp: return 200, f"TITLE: {jp.get('title')}\nPOSTED: {jp.get('datePosted')} validThrough {jp.get('validThrough')}\nPAY: {json.dumps(jp.get('baseSalary'))}\n" + strip(jp.get('description'))
-    return 200, strip(re.sub(r'(?is)<(script|style)[^>]*>.*?</\1>', '', r.text))
+    jp = jsonld(r.text) or page_jobposting(r.text)
+    if jp: return 200, f"TITLE: {jp.get('title')}\nPOSTED: {jp.get('datePosted')} validThrough {jp.get('validThrough')}\nPAY: {json.dumps(jp.get('baseSalary'))}\n" + strip(NO_SCRIPT.sub('', jp.get('description') or ''))
+    return 200, strip(NO_SCRIPT.sub('', r.text))
 
 
 # ---------------------------------------------------------------- the clearance line

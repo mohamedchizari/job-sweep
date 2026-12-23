@@ -65,6 +65,9 @@ def main():
                 and bool(s2.home.search("Utopia")) and not s2.home.search("utopia") and not s2.home.search("USA")
                 and bool(s2.junior.search("Apprentice")) and not s2.junior.search("Intern"),
                 "accept_remote false takes the remote words out; the three optional word lists replace the built-in ones; a home-country mark keeps its case")
+    d = example(); d["metro"]["remote_wording"] = ["open to all states"]; far = ss.Settings(d, known_ats=KNOWN).remote_wording
+    ok &= check(s.remote_wording is None and bool(far.search("Open to all States.")) and not far.search("reopen to all states"),
+                "metro.remote_wording: none unless the file gives it; matched as whole words, in any case")
     d = example()
     for k in ("title_gate", "candidates", "weekly", "about"): del d[k]
     del d["metro"]["accept_remote"]
@@ -96,6 +99,7 @@ def main():
         ("accept_remote in quotes", dict(inside=("metro", {"accept_remote": "yes"})), "metro.accept_remote: expected true or false"),
         ("a second pass that is not a list", dict(inside=("weekly", {"second_pass_only": "example_phenom"})), "weekly.second_pass_only: expected a list of names"),
         ("no places", dict(change={"metro": {"places": []}}), "metro.places: expected a non-empty list"),
+        ("a remote wording that is not a list", dict(inside=("metro", {"remote_wording": "open to all states"})), "metro.remote_wording: expected a non-empty list"),
         ("a broken pattern", dict(change={"lane_titles": ["audit", "(unclosed"]}), "lane_titles[1]: '(unclosed' is not a valid pattern"),
         ("an empty pattern", dict(change={"lane_titles": ["audit", " "]}), "lane_titles[1]: expected a non-empty string"),
         ("two patterns that do not combine", dict(change={"lane_titles": ["(?P<a>audit)", "(?P<a>tax)"]}), "lane_titles: the patterns do not combine"),

@@ -10,7 +10,7 @@ config.json and replace them.
 A bad file stops the run and names the key that is wrong. An unknown key is an error at every
 level, so a misspelt option cannot be skipped without a word. The optional keys and their
 defaults: metro.accept_remote (true), metro.home_country, metro.foreign_places and junior_titles
-(the word lists below), title_gate (none), candidates (none), weekly (none). An optional key set
+(the word lists below), metro.remote_wording (none), title_gate (none), candidates (none), weekly (none). An optional key set
 to null counts as left out.
 """
 import json
@@ -51,7 +51,7 @@ NOT_FETCHED = ("unknown", "unsupported", "offlimits")
 KEYS = {
     "": {"about", "pay_floor", "metro", "lane_titles", "junior_titles", "clearance", "title_gate",
          "employers", "candidates", "weekly"},
-    "metro": {"places", "accept_remote", "home_country", "foreign_places"},
+    "metro": {"places", "accept_remote", "home_country", "foreign_places", "remote_wording"},
     "clearance": {"when_active_required"},
     "title_gate": {"pass", "fail"},
     "weekly": {"canary_url", "second_pass_only"},
@@ -174,6 +174,9 @@ class Settings:
                            "metro.home_country", ignore_case=False)
         self.foreign = _words(_fragments(metro.get("foreign_places"), "metro.foreign_places", required=False)
                               or FOREIGN_PLACES, "metro.foreign_places")
+        # Wording in a posting's text that says the role is remote, beside the forms job_scanner.py reads by itself.
+        wording = _fragments(metro.get("remote_wording"), "metro.remote_wording", required=False)
+        self.remote_wording = _words(wording, "metro.remote_wording") if wording else None
 
         # The lane fragments carry their own word boundaries where they need them ("\\bCPA\\b").
         self.lane = _compile("(" + "|".join(_fragments(d.get("lane_titles"), "lane_titles")) + ")", re.I, "lane_titles")

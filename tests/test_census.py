@@ -5,7 +5,7 @@ of the clearance lines, which was written for these tests and is not quoted from
 
   python3 tests/test_census.py
 """
-import contextlib, csv, io, os, sys, tempfile
+import contextlib, csv, io, json, os, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); sys.path.insert(0, ROOT)
 import posting_census as pc
 
@@ -99,6 +99,10 @@ class Sess:
         if url == "https://careers.example.com/job/9":
             return Resp(text='<html><script type="application/ld+json">{"@graph":[{"@type":"JobPosting","title":"Treasury Analyst",'
                              '"description":"&lt;p&gt;Salary $120,000 - $165,000&lt;/p&gt;"}]}</script></html>')
+        if url in ("https://careers.example.com/data", "https://careers.example.com/data-bare"):   # a Phenom page with no JSON-LD
+            told = "" if url.endswith("bare") else "<p>Clearance required: Active Top Secret</p><p>10+ years of experience</p>"
+            return Resp(text="<title>Shell</title><script>phApp.ddo = " + json.dumps({"jobDetail": {"data": {"job": {"title": "Tax Lead", "description": told, "postedDate": "2026-12-16"}}}})
+                             + ";</script><p>Shell text</p>")
         if url == "https://careers.example.com/plain":
             return Resp(text="<html><style>p{}</style><p>Plain page</p><script>x()</script></html>")
         return Resp({}, 404)
@@ -180,6 +184,12 @@ def checks():
     ok &= check(code == "ABSENT FROM LIST" and text == "", "ashby: a job that is not in the list is reported as absent")
     code, text = pc.get("https://careers.example.com/job/9", s)
     ok &= check(code == 200 and text.startswith("TITLE: Treasury Analyst") and pc.band(text)[:2] == (120000, 165000), "other sites: JSON-LD inside @graph")
+    code, text = pc.get("https://careers.example.com/data", s)
+    ok &= check(code == 200 and text.startswith("TITLE: Tax Lead") and "POSTED: 2026-12-16" in text and "\n10+ years of experience" in text
+                and pc.clearance(text, "x")[0] == "ACTIVE_REQUIRED", "a Phenom page with no JSON-LD: the posting in the page's own data is read, line by line")
+    code, text = pc.get("https://careers.example.com/data-bare", s)
+    ok &= check(text.startswith("TITLE: Tax Lead") and text.endswith("Shell text") and "phApp" not in text,
+                "a Phenom page whose data holds no description: the page's text is read, without its scripts")
     code, text = pc.get("https://careers.example.com/plain", s)
     ok &= check((code, text) == (200, "Plain page") and s.options[-1].get("allow_redirects") is False,
                 "no JSON-LD: page text without script or style, redirects disabled for CSV-provided URLs")

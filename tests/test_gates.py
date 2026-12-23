@@ -2,8 +2,8 @@
 """Offline check of job_scanner.py: the band readers, the gates, each adapter and a whole run.
 No network: fake sessions serve fixtures in the response shapes the adapters expect. Everything
 in the fixtures is made up (employers, titles, places, figures), except the from/up-to sentence
-form, which is the one amazon.jobs prints, and the class names of the field markup on Avature
-job pages. The settings are
+form, which is the one amazon.jobs prints, the class names of the field markup on Avature job
+pages and of one site's labelled "Location(s)" field, and the names inside a Phenom page's data. The settings are
 config.example.json. A pass proves the code path, not that any role is open or that any route
 answers today.
 
@@ -784,6 +784,27 @@ def test_adapters():
             return RouteSession.get(self, url, params=params, **kw)
     rows, note = js.eightfold("tenant|tenant.example", PXfail(), lane=lane)
     check("1 detail reads FAILED" in note and rows[0].get("unread") == "YES", f"eightfold: a failed detail read is counted and the row stays unread ({note})")
+    class PXfar:
+        def __init__(self): self.read = []
+        def get(self, url, params=None, **_):
+            if "/api/pcsx/position_details" in url:
+                self.read.append(params["position_id"])
+                return Resp({"data": {"jobDescription": "Active TS/SCI clearance required. Pay: $60,000 - $70,000."}})
+            return Resp({"data": {"count": 3, "positions": [{"id": i, "name": t, "locations": ["New York, NY, United States"]} for i, t in
+                                                           ((1, "Senior Accountant (Remote)"), (2, "Senior Accountant"), (3, 77))]}})
+    class PXnumber:
+        def get(self, url, params=None, **_):
+            return Resp({"data": {"count": 1, "positions": [{"id": 1, "name": 77, "locations": ["Denver, CO"]}]}})
+    class WDnumber:
+        def post(self, url, json=None, **_): return Resp({"total": 1, "jobPostings": [{"title": 77, "externalPath": "/job/x_1"}] if json["offset"] == 0 else []})
+    class ORnumber:
+        def get(self, url, **_): return Resp({"items": [{"TotalJobsCount": 1, "requisitionList": [{"Id": 1, "Title": 77, "PrimaryLocation": "Denver, CO, United States"}]}]})
+    rows = [r for f, spec, s in ((js.eightfold, "t|t.example", PXnumber()), (js.workday, "t|wd1|S", WDnumber()), (js.oracle, "t.example|CX_1", ORnumber())) for r in f(spec, s, lane=lane)[0]]
+    check([r["title"] for r in rows] == ["77", "77", "77"], f"eightfold, workday, oracle: a title that is a number does not lose the list, with --lane too ({rows})")
+    for lane_ in (None, lane):
+        px = PXfar(); rows, note = js.eightfold("t|t.example", px, lane=lane_)
+        check(px.read == ["1"] and "TS/SCI" in rows[0]["text"] and rows[0]["unread"] == "",
+              f"eightfold: a posting elsewhere whose title says remote is read before a run can keep it ({px.read}, {note})")
 
     # ---- phenom widget
     class PH(RouteSession):
@@ -1420,6 +1441,54 @@ def test_adapters():
     check(0 < len(row["title"]) <= 300, f"enrich: a JSON-LD title is cut at 300 characters ({len(row.get('title', ''))})")
     row = js.enrich_from_page(dict(req="R1", title="", location="", text="", url="https://careers.example.com/x"), _One(_ld("Senior \ud800Controller")))
     check(row["title"] == "Senior Controller", f"enrich: a lone surrogate in a JSON-LD title is dropped ({row.get('title')!r})")
+    # one postal address given for every location: the page's own list names the second one
+    _sp = {"@type": "Place", "address": {"addressLocality": "Springfield", "addressRegion": "IL", "addressCountry": "US"}}
+    _dv = {"@type": "Place", "address": {"addressLocality": "Denver", "addressRegion": "CO", "addressCountry": "US"}}
+    def _places(after, locs=None):
+        jp = {"@type": "JobPosting", "title": "Senior Controller", "description": "x", "jobLocation": locs or [_sp, _sp]}
+        return '<script type="application/ld+json">%s</script>%s' % (json.dumps(jp), after)
+    def _loc(page):
+        return js.enrich_from_page(dict(req="R1", title="T", location="", text="", url="https://careers.example.com/x"), _One(page))["location"]
+    twice, both = "Springfield, IL, US; Springfield, IL, US", "<ul><li>Illinois - Springfield, 1 Main Street</li><li>United States - Remote</li></ul>"
+    got = _loc(_places(both))
+    check(got == "Springfield, IL, US; United States - Remote", f"enrich: one address given twice, the page's list names the second location ({got!r})")
+    check(js.in_metro(got) and not js.in_metro(twice), "enrich: the place gate passes the row for its Remote location and not for the town given twice")
+    got = _loc(_places("<ul><li>Springfield, IL</li><li>Springfield, IL</li></ul>" + both))
+    check(got == "Springfield, IL, US; United States - Remote", f"enrich: a list that only repeats the town comes first: the later list with the Remote item is read ({got!r})")
+    got = _loc(_places('<ul class="a">\n  <li class="b">Illinois - Springfield, 1 Main Street</li>\n  <li>Remote &amp; United States</li>\n</ul>'))
+    check(got == "Springfield, IL, US; Remote & United States", f"enrich: the list may carry attributes, line breaks and entities ({got!r})")
+    check(_loc(_places("")) == twice, "enrich: one address given twice and no list on the page: the place stays as the JSON-LD gives it")
+    got = _loc(_places(both, [_sp, _dv]))
+    check(got == "Springfield, IL, US; Denver, CO, US", f"enrich: two different addresses: the page's list is not read ({got!r})")
+    check(_loc(_places(both.replace("</ul>", "<li>Careers home</li></ul>"))) == twice, "enrich: a list with more items than the JSON-LD has places is not taken")
+    check(_loc(_places("<ul><li>Remote work stipend</li><li>Dental cover</li></ul>")) == twice, "enrich: a list that does not name the repeated town is not taken")
+    check(_loc(_places("<ul><li>Illinois - Springfield, 1 Main Street</li><li>Illinois - Springfield, remote days allowed</li></ul>")) == twice,
+          "enrich: an item that says Remote and names the same town adds nothing")
+    check(_loc(_places("<ul><li>Illinois - Springfield, 1 Main Street</li><li>Illinois - Peoria, 2 Oak Street</li></ul>")) == twice, "enrich: a list that fits and has no Remote item adds nothing")
+    check(_loc(_places("<ul><li>Illinois - Springfield, 1 Main Street</li><li><b>United States - Remote</b></li></ul>")) == twice, "enrich: a list with markup inside an item is not read")
+    got = _loc(_places("<ul><li>Springfield, IL</li><li>Telework</li></ul>"))
+    check(got == "Springfield, IL, US; Telework", f"enrich: an item with no country counts beside an office in the home country ({got!r})")
+    _pn = {"@type": "Place", "address": {"addressLocality": "Pune", "addressRegion": "MH", "addressCountry": "IN"}}
+    got = _loc(_places("<ul><li>Pune - 5 Station Road</li><li>Remote</li></ul>", [_pn, _pn]))
+    check(got == "Pune, MH, IN; Pune, MH, IN" and not js.in_metro(got), f"enrich: a bare Remote beside an office with no home-country mark adds nothing ({got!r})")
+    got = _loc(_places("<ul><li>Pune - 5 Station Road</li><li>US - Remote</li></ul>", [_pn, _pn]))
+    check(got == "Pune, MH, IN; US - Remote", f"enrich: an item that carries a home-country mark counts whatever the office ({got!r})")
+    got = _loc(_places("<ul><li>Springfield, IL</li><li>Canada - Remote</li></ul><ul><li>Springfield, IL</li><li>US - Remote</li></ul>"))
+    check(got == "Springfield, IL, US; US - Remote", f"enrich: a list with a remote place abroad does not hide a later one with a remote place at home ({got!r})")
+    got = _loc(_places("<ul><li>Springfield, IL</li><li>Canada - Remote</li></ul><ul><li>Springfield, IL</li><li>India - Remote</li></ul>"))
+    check(got == "Springfield, IL, US; Canada - Remote", f"enrich: of two lists with remote places abroad the first is read ({got!r})")
+    got = _loc(_places("<ul><li>Springfield, IL</li><li>Canada - Remote</li></ul>"))
+    check(got == "Springfield, IL, US; Canada - Remote" and js.with_remote(got, "Controller (Remote)", "") == got and not js.in_metro(got),
+          f"enrich: an item that is remote abroad is shown, and the posting fails on it ({got!r})")
+    for n in (12, 13):
+        got = _loc(_places("<ul>" + "<li>Springfield, IL</li>" * (n - 1) + "<li>US - Remote</li></ul>", [_sp] * n))
+        check(("US - Remote" in got) is (n == 12), f"enrich: a list of {n} items is {'read' if n == 12 else 'not read: 12 at most'}")
+    check(js.ld_location({"jobLocation": 5}) == "" and js.ld_location({"jobLocation": True}) == "" and _loc(_places("", [5, True, _dv])) == "Denver, CO, US",
+          "JSON-LD: a jobLocation that is a number or true is no place, alone or in a list")
+    row = js.enrich_from_page(dict(req="R1", title="T", location="Chicago, IL", text="", url="https://careers.example.com/x"), _One(_places(both)))
+    check(row["location"] == "Chicago, IL", f"enrich: a row that came with a location keeps it ({row['location']!r})")
+    check(js.ld_listed_remote({"jobLocation": _sp}, both) == [] and js.ld_listed_remote(None, both) == [] and js.ld_listed_remote({"jobLocation": [_sp, _sp]}, None) == [],
+          "listed remote: one place, no JSON-LD or no page gives nothing")
     r = js._sitemap_slug_row("https://careers.example.com/jobs/senior-controller-springfield---co---2026-4455-jobs")
     check(r["req"] == "4455" and r["title"].startswith("Senior Controller"), f"sitemap: the title---state---year-id-jobs shape ({r['title']!r}, {r['req']!r})")
     # more shapes seen on career sites, and the URLs next to them that must stay as they were
@@ -1668,6 +1737,134 @@ def test_adapters():
     site.pages = {w1: _ld("Senior Controller"), w2: _ld("Senior Controller")}
     rows, note = js.sitemap("https://careers.example.com/sitemap.xml", site, cap=0, lane=ctl)
     check(site.got[1:] == [w1, w2], f"sitemap: two places of one req are two pages, both read ({site.got[1:]})")
+    # a remote place whose JSON-LD gives the head office's address: the page's labelled Location(s) field names it
+    def _hq(field=None, city="Peoria", region="IL", country="US", n=2):
+        ld = {"@type": "JobPosting", "title": "Cost Controller", "description": "x",
+              "jobLocation": [{"address": {"addressLocality": city, "addressRegion": region, "addressCountry": country}}] * n}
+        return ('<script type="application/ld+json">' + json.dumps(ld) + '</script><li><span class="item--name">Position Type</span> '
+                '<span class="item--value">Remote work policy</span></li>'
+                + ("" if field is None else f'<li><span class="item--name">Location(s)</span> <span class="item--value">{field}</span></li>'))
+    def _read(url, page):
+        s_ = _Site(f"<loc>{url}</loc>"); s_.pages = {url: page}
+        return js.sitemap("https://careers.example.com/sitemap.xml", s_, cap=0, lane=ctl)
+    titled, untitled = "https://careers.example.com/us/en/job/R2000001/cost-controller", "https://careers.example.com/jobdetails?id=R2000001_en"
+    cases = [   # field, JSON-LD place, the location wanted, does it pass the place gate
+        ("<ul><li>Nebraska</li><li>United States - Remote</li></ul>", {}, "Peoria, IL, US; United States - Remote", True),
+        (" United States &#45; Remote ", dict(n=1), "Peoria, IL, US; United States - Remote", True),
+        ("<ul><li>Illinois - Peoria, 5 Anywhere Road</li><li>Iowa - Ames</li></ul>", dict(n=1), "Peoria, IL, US", False),
+        # no country of its own: counts beside an office in the home country only
+        ("<ul><li>AUSTIN - REMOTE</li><li>Telework</li></ul>", dict(n=1), "Peoria, IL, US; AUSTIN - REMOTE; Telework", True),
+        ("Remote", dict(city="Pune", region="MH", country="IN", n=1), "Pune, MH, IN", False),
+        ("Remote", dict(city="Pune", region="MH", country="India", n=1), "Pune, MH, India", False),
+        ("Texas - Remote", dict(country="", n=1), "Peoria, IL", False),
+        ("Remote", dict(n=0), "Remote", True),
+        # a place abroad is never given the head office's country
+        ("Canada - Remote", dict(n=1), "Peoria, IL, US; Canada - Remote", False),
+        ("Bangalore - Remote", dict(n=1), "Peoria, IL, US; Bangalore - Remote", False),
+        ("Remote - United Kingdom", dict(country="United States", n=1), "Peoria, IL, United States; Remote - United Kingdom", False),
+        ("Canada - Remote", dict(n=0), "Canada - Remote", False),
+        ("<ul><li>Canada - Remote</li><li>US - Remote</li></ul>", dict(n=1), "Peoria, IL, US; US - Remote", True),
+        ("Ames, US (not remote)", dict(n=1), "Peoria, IL, US", False),
+        ("<ul><li>Pune - Remote</li><li>Maharashtra, India - Remote</li></ul>", dict(city="Pune", region="MH", country="India", n=1), "Pune, MH, India; Maharashtra, India - Remote", False),
+        # its own home-country mark counts whatever the office
+        ("<ul><li>Remote</li><li>United States - Remote</li></ul>", dict(city="Makati", region="", country="Philippines", n=1), "Makati, Philippines; United States - Remote", True),
+        (None, dict(n=1), "Peoria, IL, US", False)]
+    for field, where, want, passes_place in cases:
+        for url in (titled, untitled):
+            rows, note = _read(url, _hq(field, **where))
+            check(rows[0]["location"] == want and js.in_metro(rows[0]["location"]) is passes_place,
+                  f"sitemap: the Location(s) field {field!r} beside {where or 'the head office twice'} ({rows[0]['location']!r})")
+            if field == "Canada - Remote": check(js.with_remote(want, "Cost Controller (Remote)", "This role is remote.") == want, f"sitemap: a remote place abroad is not made the head office's ({want!r})")
+    # a live Phenom page with no JobPosting JSON-LD: the posting in its own data is read
+    def _ddo(job, tail=""):
+        return "<title>x</title><script>var phApp = phApp || {}; phApp.ddo = " + json.dumps({"jobDetail": {"status": 200, "data": {"job": job}}, "siteConfig": {}}) + "; phApp.x = {};</script>" + tail
+    job = dict(title="Cost Controller", description="<p>Close the books. $170,000 - $210,000</p>", postedDate="2026-12-16T00:00:00.000+0000", reqId="R2000001",
+               cityStateCountry="Austin, Texas, United States of America", locationType="Not Remote",
+               multi_location=[{"location": "Austin, Texas, United States of America"}, {"cityStateCountry": "Boulder, Colorado, United States of America"}, "Reno, Nevada", None, {}])
+    rows, note = _read("https://careers.example.com/us/en/job/R2000009/cost-controller", _ddo(job))
+    r = rows[0]
+    check(r["location"] == "Austin, Texas, United States of America; Boulder, Colorado, United States of America; Reno, Nevada" and r["posted"] == "2026-12-16"
+          and r["req"] == "R2000001" and r["text"].strip() == "Close the books. $170,000 - $210,000" and r["unread"] == "",
+          f"page data: place, date, req and text of a page with no JSON-LD ({r['location']!r}, {r['posted']!r}, {r['req']!r}, {r['text']!r})")
+    check("1 lane rows read;" in note + ";" and "no place" not in note, f"page data: the row has a place, so the note counts none without ({note})")
+    rows, note = _read(untitled, _ddo(dict(job, multi_location=None, locationType=" Remote ")))
+    check(rows[0]["title"] == "Cost Controller" and rows[0]["location"] == "Austin, Texas, United States of America; Austin, Texas, United States of America - Remote",
+          f"page data: an untitled URL takes its title, and a location type of Remote is read ({rows[0]['title']!r}, {rows[0]['location']!r})")
+    rows, note = _read(titled, _ddo(dict(job, multi_location=None)))
+    check(rows[0]["location"] == "Austin, Texas, United States of America", f"page data: a location type of Not Remote marks nothing ({rows[0]['location']!r})")
+    rows, note = _read(titled, _ddo(dict(job, title="Cost Controller, Canada (Remote)", multi_location=None, locationType="Remote")))
+    check(rows[0]["location"] == "Austin, Texas, United States of America", f"page data: a location type of Remote under a title that names a place abroad marks nothing ({rows[0]['location']!r})")
+    for one, many, want, passes_place in (("Bangalore, Karnataka, India", None, "Bangalore, Karnataka, India", False), ("Makati, Philippines", None, "Makati, Philippines", False),
+                                          (None, ["Pune, India", "Reno, Nevada, US"], "Pune, India; Reno, Nevada, US; Reno, Nevada, US - Remote", True), (" ", None, "Remote", True)):
+        rows, note = _read(titled, _ddo(dict(job, cityStateCountry=one, multi_location=many, locationType="Remote")))
+        check(rows[0]["location"] == want and js.in_metro(want) is passes_place, f"page data: a location type of Remote marks the places in the home country only ({rows[0]['location']!r})")
+    rows, note = _read(titled, _ddo(dict(job, multi_location=[], cityStateCountry=None, location="Reno, Nevada", description=["x"])))
+    check(rows[0]["location"] == "Reno, Nevada" and rows[0]["_detail"] == "ok", f"page data: a description that is not a string, and an empty place list ({rows[0]['location']!r}, {rows[0]['_detail']})")
+    for told in (None, ["x"], "", "<p> </p>"):
+        rows, note = _read(titled, _ddo(dict(job, description=told), "<p>Active TS/SCI clearance required.</p>"))
+        check("Active TS/SCI clearance required." in rows[0]["text"] and "phApp" not in rows[0]["text"], f"page data: with no description in it ({told!r}) the page's own text is read ({rows[0]['text']!r})")
+    rows, note = _read(titled, _ld("Cost Controller") + _ddo(job))
+    check(rows[0]["location"] == "Springfield, IL", f"page data: not read when the page has its JSON-LD ({rows[0]['location']!r})")
+    for name, page in (("a posting that is gone", _ddo(None, "This job has been filled")), ("broken data", 'phApp.ddo = {"jobDetail": {, "This job has been filled"'),
+                       ("a job with a null title", _ddo(dict(job, title=None), "This job has been filled")), ("no data", "This job has been filled")):
+        rows, note = _read(titled, page)
+        check(rows[0]["location"] == "" and "This job has been filled" in rows[0]["text"] and rows[0]["_detail"] == "ok" and "1 lane rows read (1 with no place: the place gate drops them unless the pay line names a home place)" in note,
+              f"page data: {name}: the page's text is kept, and the note counts the row with no place ({rows[0]['location']!r}, {rows[0]['_detail']}, {note})")
+    # a posting that says remote in its title or its text, filed under a town or a state
+    said, plain = "Close the books each month. This role is remote, with two trips a year.", "Close the books each month."
+    for where, title, text, want in [
+            ("Texas, US", "Controller", said, "Texas, US; Texas, US - Remote"),
+            ("Reno, NV, US; London, GB | Ohio, United States", "Controller", "This position is a fully remote one.", "Reno, NV, US; London, GB | Ohio, United States; Reno, NV, US - Remote; Ohio, United States - Remote"),
+            ("Texas, US", "Controller", "Job Location: US - Remote", "Texas, US; Texas, US - Remote"),
+            ("Texas, US", "Controller", "Work location:100% remote", "Texas, US; Texas, US - Remote"),
+            ("Texas, US", "Controller", "Job Location: USA - Remote", "Texas, US; Texas, US - Remote"),
+            ("Texas, US", "Controller", "Location: United States, Remote", "Texas, US; Texas, US - Remote"),
+            ("Texas, US", "Cost Controller Remote", plain, "Texas, US; Texas, US - Remote"),
+            ("Texas, US", "Cost Controller (Remote - US)", plain, "Texas, US; Texas, US - Remote"),
+            ("Texas, US", "Cost Controller - Remote (US)", plain, "Texas, US; Texas, US - Remote"),
+            ("Texas, US", "Cost Controller - Remote, United States", plain, "Texas, US; Texas, US - Remote"),
+            ("Texas, US", "Cost Controller [Remote]", plain, "Texas, US; Texas, US - Remote"),
+            ("Texas, US", "Cost Controller, not remote", plain, "Texas, US"),
+            ("Texas, US", "Cost Controller (Not-Remote)", plain, "Texas, US"),
+            ("Texas, US", "Cost Controller (No Remote)", plain, "Texas, US"),
+            ("Texas, US", "Cost Controller - On-site, Non Remote", plain, "Texas, US"),
+            ("Texas, US", "Remote Sensing Controller", plain, "Texas, US"),
+            ("Texas, US", "Controller", "This role is not remote. Remote teams report to it.", "Texas, US"),
+            ("Texas, US", "Controller", plain, "Texas, US"),
+            ("Ottawa, ON, CA", "Controller", said, "Ottawa, ON, CA"),
+            ("Denver, CO, US", "Controller", said, "Denver, CO, US"),
+            # the remote place is abroad: the office at home is not marked remote in its stead
+            ("Remote - Canada; United States", "Controller (Remote)", plain, "Remote - Canada; United States"),
+            ("Remote - India; Boston, MA, US", "Controller", said, "Remote - India; Boston, MA, US"),
+            ("Texas, US", "Controller, Canada (Remote)", plain, "Texas, US"),
+            ("Texas, US", "Controller, Canada", said, "Texas, US"),
+            ("Texas, US", "Controller, US or Canada (Remote)", plain, "Texas, US; Texas, US - Remote"),
+            ("Texas, US", "Controller Us Or Canada Remote", plain, "Texas, US; Texas, US - Remote"),
+            # an office that the posting itself calls "not remote" is not marked, and does not keep another from being marked
+            ("Reno, NV, US (not remote); Texas, US", "Controller (Remote)", plain, "Reno, NV, US (not remote); Texas, US; Texas, US - Remote"),
+            ("", "Controller (Remote)", said, "")]:
+        got = js.with_remote(where, title, text)
+        check(got == want, f"says remote: {where!r}, {title!r}, {text[:40]!r} -> {got!r}")
+    for text, says in (("If this position is remote, you need a private workspace.", False), ("Ask us whether this role is remote.", False), ("Whether or not this role is remote, you need a desk.", False), ("When this job is remote, we ship a desk.", False),
+                       ("Where this position is remote, a stipend is paid.", False), ("We lease a desk unless this role is remote.", False),
+                       ("If this position is remote, you need a private workspace. Location: Remote", True), ("Location: Remote - India. Job Location: Remote", True),
+                       ("Work Location: Remote work is not available for this role.", False), ("Location: Remote options are not offered.", False),
+                       ("Location: Remote isn\u2019t offered.", False), ("Location: Remote working won't be considered.", False), ("Location: Remote Relocation is not offered.", True),
+                       ("Location: Remote cannot be offered.", False), ("Location: Remote work can't be offered.", False), ("Location: Remote not available", False),
+                       ("Location: Remote work: none", False), ("Location: Remote: N/A", False), ("Location: Remote eligible: No", False), ("Location: Remote Not a contract role", True),
+                       ("Location: Remote: No", False), ("This position is remote? No.", False), ("Location: Remote - No travel", True), ("Location: Remote sensing laboratory", False),
+                       ("Location: Remote - India", False), ("This role is remote within the United Kingdom.", False), ("Location: Remote - US or Canada", True),
+                       ("Location: Remote (Canada or U.S.)", True), ("This role is remote. Our other office is in London.", True),
+                       ("Location: Remote, with a stipend for a home desk and one trip to London", True)):
+        got = js.with_remote("Texas, US", "Controller", text) != "Texas, US"
+        check(got is says, f"says remote: {text!r} -> {got}")
+    own, far = "This opening is Open To All States, paid monthly.", settings(metro={"places": ["denver"], "remote_wording": ["open to all states"]})
+    check(js.with_remote("Texas, US", "Controller", own) == "Texas, US", "says remote: a wording the settings do not name is not read")
+    js.configure(far); check(js.with_remote("Texas, US", "Controller", own) == "Texas, US; Texas, US - Remote", "says remote: metro.remote_wording adds a wording, in any case")
+    js.configure(settings())
+    js.configure(settings(metro={"places": ["denver"], "accept_remote": False}))
+    check(js.with_remote("Texas, US", "Controller", said) == "Texas, US", "says remote: nothing is added when remote does not count as home")
+    js.configure(settings())
     # a wall: three refusals in a row end the reads
     walled = [f"https://careers.example.com/jobdetails?id=R00000{k}_en" for k in range(20, 25)]
     class _Wall:
@@ -1862,6 +2059,17 @@ def test_adapters():
     check(phenom_posts > 3 and phenom_gaps == phenom_posts - 1, f"phenom widget: a pause before every POST after the first, facet slices included ({phenom_posts} POSTs)")
     check(lever_gaps == 1, "lever: a pause between two pages of the list")
     check(gh_gaps == 3 and "3 detail reads FAILED" in gh_note, "greenhouse: a pay call that raises is counted, and is still followed by a pause")
+    class GHfar:
+        def __init__(self): self.paid = []
+        def get(self, url, **_):
+            if "pay_transparency" in url:
+                self.paid.append(int(url.split("/jobs/")[1].split("?")[0]))
+                return Resp({"pay_input_ranges": [{"min_cents": 6000000, "max_cents": 7000000, "title": "United States"}]})
+            return Resp({"jobs": [{"id": i, "title": t, "location": {"name": "New York, NY, United States"}, "content": c} for i, t, c in
+                                  ((1, "Senior Accountant (Remote)", "x"), (2, "Senior Accountant", "This role is remote."), (3, "Senior Accountant", "x"), (4, None, "x"))]})
+    s = GHfar(); rows, _ = js.greenhouse("b", s)
+    check(s.paid == [1, 2] and [r.get("pay_high") for r in rows] == [70000, 70000, None, None],
+          f"greenhouse: pay is fetched for a posting elsewhere whose title or text says remote, not for one that does not ({s.paid})")
     rs = RouteSession()
     js.eightfold("tenant|tenant.example", rs, lane=lane); js.icims("c", rs, cap=0, lane=lane)
     js.avature("https://careers.example.com/portal", rs, cap=0); js.successfactors_rss("jobs.example.com", rs)
@@ -1980,6 +2188,24 @@ def test_whole_run():
     got = {r["title"]: r for r in rows if r["employer"] != "sm"}
     sm = {r["title"]: r for r in rows if r["employer"] == "sm"}
     md = open(md_p).read()
+    kept_session = js.requests.Session
+    class OneJob:
+        """One sitemap with one posting filed under a state, whose text says the role is remote."""
+        def __init__(self): self.cookies = []
+        def get(self, url, **_):
+            if url.endswith("sitemap.xml"): return Resp(text="<loc>https://careers.example.com/us/en/job/R2000099/Cost-Controller</loc>")
+            return Resp(text='<script type="application/ld+json">' + json.dumps({"@type": "JobPosting", "title": "Cost Controller", "description":
+                             "This role is remote, with two trips a year. $170,000 - $210,000", "jobLocation": {"address": {"addressRegion": "Texas", "addressCountry": "US"}}}) + "</script>")
+    whole, js.requests.Session = dict(cfg), OneJob
+    cfg.update(employers={"far": {"ats": "sitemap", "spec": "https://careers.example.com/sitemap.xml"}}, candidates={}); write_cfg()
+    far_out, _ = run("--lane")
+    with open(csv_p, newline="", encoding="utf-8") as fh: far_rows = list(csv.DictReader(fh))
+    check([r["location"] for r in far_rows] == ["Texas, US; Texas, US - Remote"], f"a run keeps a posting whose text says remote, and the output shows why ({far_rows})")
+    odd = [dict(req=5, title=77, location=["Denver, CO"], text=None, url="https://x.example/5", unread="YES"), dict(req="6", title=78, location=90210, text=9, url=None)]
+    kept_adapter = js.ADAPTERS["sitemap"]; js.ADAPTERS["sitemap"] = lambda *a_, **k_: ([dict(r) for r in odd], "odd types")
+    odd_out, odd_err = run("--lane"); js.ADAPTERS["sitemap"] = kept_adapter
+    check("2 enumerated -> 0 pass the gates" in odd_out and odd_err == "", f"a run is not ended by a title, a location or a text that is a number or a list ({odd_err!r})")
+    js.requests.Session = kept_session; cfg.clear(); cfg.update(whole); write_cfg()
     check("22 enumerated -> 14 pass the gates -> 7 clear $140,000" in out, "the run's summary line: " + [l for l in out.split("\n") if "enumerated" in l][0])
     for t in ("Revenue Cycle Manager", "Billing Specialist", "Payroll Partner", "Tax Partner"):
         check(t in got, f"passes the band gate: {t}")

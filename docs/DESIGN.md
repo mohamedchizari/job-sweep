@@ -112,6 +112,48 @@ carries a home-country mark or names no place on the foreign list. "Not remote",
 mark and "join us" is not. The foreign list is a short word list, not a gazetteer: a country that
 is not on it passes.
 
+A JSON-LD location type of TELECOMMUTE adds "Remote" as a part of its own, so such a posting passes
+whatever country its places are in.
+
+Some employers file a remote posting under the state or the office its hire reports to, and say
+remote only in the title or in a sentence of the text. A run therefore puts each location through
+`with_remote` first. When the location does not pass and the posting itself says the role is
+remote, "<place> - Remote" is added for each listed place that carries a home-country mark and is not
+called "not remote" there, so the posting passes and the output shows why. A posting says so in one of
+four ways:
+
+- Its title ends in "remote". A United States mark ("US", "U.S.", "USA", "United States") and a
+  closing bracket may follow. "Not remote", "non-remote" and "no remote" are taken out first.
+- Its text holds "this role (position, job) is remote" or "location: remote", with "fully" or
+  "100%" before "remote" or without ("this is a remote role" is not read). This does not count
+  directly after "if", "whether", "when", "where" or "unless"; when "sensing" or a no follows at
+  once ("remote work is not available", "remote options cannot be offered", "remote: no",
+  "remote: none", "remote: N/A"); or when a place on the foreign list follows within 40
+  characters, in the same sentence, and no home-country mark does. A sentence ends here at ";", at
+  "|" or at a full stop that does not follow a capital letter, not at the end of a list item.
+- Its text holds a wording the settings name (`metro.remote_wording`), taken as it stands.
+- It is read from a Phenom page's own data (section 12), and the location type there is "Remote".
+  When that data names no place at all, the location is a bare "Remote", which passes whatever the
+  title says.
+
+Nothing is added when the remote place is abroad: when the location already names a remote place and
+fails on it ("Remote - Canada; United States"), or when the title names a place on the foreign list
+and no home-country mark ("Controller, Canada (Remote)"). Here the mark counts without its capitals
+too, because a title taken from a web address says "Us Or Canada". A title that names a market abroad
+is taken for one that names the place ("Partner Manager, India (Remote)"), and so is "Controller, New
+Mexico (Remote)". What the text says of the remote place is not weighed against the title, the page's
+own data or another sentence: "Controller (Remote)" filed under "Texas, US" counts although its text
+says "This role is remote in Canada".
+
+The limits. A location with no country in it ("San Francisco, CA") gets nothing added, because the
+short foreign list cannot tell it from "Ottawa, ON, CA". Beyond the cases above the words are taken
+as they stand: "This role is remote" with "within California" or "two days a week" after it counts,
+and so do a title that ends in "Hybrid/Remote" or "Not Fully Remote", a sentence about someone
+else ("The team for this role is remote"), a field about something else ("Interview location:
+Remote") and a no in another form ("Location: Remote - No"). "This role is remote and reports to our London office"
+does not count, because of the foreign list. Other wordings ("work from anywhere in the U.S.") are
+not read unless the settings name them.
+
 The band's own label is part of the place test, against the places only. A posting whose location
 field lists many cities, but whose pay table has a row labelled with a home place, passes. A pay
 line about "remote employees" does not put a posting in another city through the gate. It did,
@@ -280,17 +322,19 @@ for the title first.
 
 | kind | completeness | blind spots |
 |---|---|---|
-| `greenhouse` | The whole board in one call. | The place is the job's own location together with its offices. Pay needs one call per job. Without `--deep` it is fetched only for rows that name a home place or a remote word. A failed pay call is counted. |
+| `greenhouse` | The whole board in one call. | The place is the job's own location together with its offices. Pay needs one call per job. Without `--deep` it is fetched only for rows that name a home place or a remote word, or whose title or text says remote (section 4). A failed pay call is counted. |
 | `lever` | Paged until a short page. No total to check against. | Only a creation date: recency cannot be established. The sweep reads the description and not the posting's `lists`, where requirements often sit; the census reads both. |
 | `ashby` | One call, no total field. | Truncation cannot be detected from the response. Unlisted jobs are marked and dropped. |
-| `workday` | Paged to the total reported on the first page, or until an empty page when none is reported, and never past 2,000 rows a query. A total of exactly 2,000 is flagged CAPPED. Unless a page of that first list failed, the query is then asked again once per value of one facet, leaving out values counted zero. The facet is flat, is not a place facet (its parameter name holds none of location, distance, country, region, state, city), has two values or more (a value counted zero included) and counts that add up to 2,000 or more; of those, the one whose counts add up to the most, and of two with the same sum the one with the smaller largest value. A value that comes back capped is split once more by a second facet, and no deeper. Once the split's queries have returned 6,000 postings it asks no further query. The flag gives the distinct postings held beside the facet's count. It cannot show a posting that has no value for the facet and was outside the first 2,000. It says the list is longer when no facet qualifies, and that it may still be longer when the two numbers differ, another usable facet counts more, a slice is still capped, or the bound is reached. A slice that is refused or fails is named in the flag and ends the split: no further query is sent. A reported total above 2,000, or 2,000 rows with no total, is flagged STOPPED and not split; so is a page that fails part-way. A list that ends short of its total is flagged SHORT. | No description without `--lane`: every row is then unread. |
+| `workday` | Paged to the total reported on the first page, or until an empty page when none is reported, and never past 2,000 rows a query. A total of 2,000 or more is flagged CAPPED. Unless a page of that first list failed, the query is then asked again once per value of one facet, leaving out values counted zero. The facet is flat, is not a place facet (its parameter name holds none of location, distance, country, region, state, city), has two values or more (a value counted zero included) and counts that add up to 2,000 or more; of those, the one whose counts add up to the most, and of two with the same sum the one with the smaller largest value. A value that comes back capped is split once more by a second facet, and no deeper. Once the split's queries have returned 6,000 postings it asks no further query. The flag gives the distinct postings held beside the facet's count. It cannot show a posting that has no value for the facet and was outside the first 2,000. It says the list is longer when no facet qualifies, and that it may still be longer when the two numbers differ, another usable facet counts more, a slice is still capped, or the bound is reached. A slice that is refused or fails is named in the flag and ends the split: no further query is sent. 2,000 rows with no total reported is flagged STOPPED and not split; so is a page that fails part-way. A list that ends short of its total is flagged SHORT. | No description without `--lane`: every row is then unread. |
 | `icims` | Every URL in the sitemap, up to `--cap`; the cap is flagged. | Titles come from URL slugs. A refused job page is counted, and its row has no place. |
-| `eightfold` | Paged to the reported count, which the note prints, or until empty when none is reported. Stops at 5,000 rows, or on a page that fails part-way; both are flagged, and so is a list that ends short of the count. | Descriptions are read only for rows that name a home place or a remote word. |
-| `phenom_widget` | Measured against `totalHits`; sliced by category when paging under-delivers. Paging stops at 5,000 rows, flagged. | Marked INCOMPLETE under 90 percent of the total. |
+| `eightfold` | Paged to the reported count, which the note prints, or until empty when none is reported. Stops at 5,000 rows, or on a page that fails part-way; both are flagged, and so is a list that ends short of the count. | Descriptions are read only for rows that name a home place or a remote word, or whose title says remote (section 4). A posting that says remote only in its description is not read, and fails the place gate. |
+| `phenom_widget` | Measured against `totalHits`; sliced by category when paging under-delivers. Paging stops at 5,000 rows, flagged. | Marked INCOMPLETE under 90 percent of the total. Where the search answer carries only a teaser of the description, the row is judged on the teaser: its pay and clearance wording are not seen. |
 | `avature` | Result pages until one repeats or is empty. Stops at `--cap` rows or at 200 pages, flagged. A board is read as a `FolderDetail` board when its first result page links no `JobDetail` page, links a `FolderDetail` page, and holds `folderOffset=` or `folderRecordsPerPage=` anywhere in it; the note then says "FolderDetail links", also when a later result page is refused. It is paged with `folderOffset`. The step is the first of these that is above zero and no more than the jobs the first page links: the smallest `folderOffset` on that page, the smallest `folderRecordsPerPage` on it; failing both, the number of those jobs. When the first page prints "N results" and the rows listed come to another number, that is flagged; a list that reaches `--cap` with exactly that number of rows is not flagged as stopped. | Many tenants refuse plain HTTP clients with 406. That is a wall. On a `FolderDetail` board a job is the number its address ends in, before a closing "/" and anything from "?" or "#" on (the whole address when it ends in none); its title is the text of its first link that has words. The title comes from the address instead (the part before the number) when no link has words, or when two or more jobs on one result page carry the same words, on that page or an earlier one: such a text is taken for a button. Its location is the job page's City, State and Country fields when the page prints a city or a state and its JSON-LD names neither (it can hold a country and a postcode only). |
 | `successfactors_rss` | The feed. No total to check against. | Feed items are teasers; job pages are read for lane titles, and on the site tried they carried no JSON-LD, so the place comes from the title. |
 | `amazon` | Paged until empty or the reported hits. A stop at 10,000 rows, on HTTP 400 after the first page, or short of the reported hits is flagged. | The pay range is the lowest-to-highest market range, not a metro band, and is labelled so. |
-| `sitemap` | Every distinct URL in the file, once. Sitemap indexes and `.gz` files are not followed. 100 or more Workday URLs are flagged: the Workday siteMap.xml files tried stopped at 100. | No location or text without `--lane`: every row is then unread. With it, a URL that carries no title has its page read for the JSON-LD title, in the lane or not (at most 2,000 such pages, `--cap 0` included, flagged; a second URL for a req whose page already answered is skipped; a page that answers with no title is flagged), and lane rows are read (a posting listed under several locale paths once: an English page when there is one). Every page read counts against `--cap`, flagged; a row whose page is refused stays unread. |
+| `jibe` | 100 rows a page until the reported total, an empty page, a page with nothing new, or 50 pages. A list that ends short of the total is flagged STOPPED; a refused page ends the list and is named in the note. | A row with neither a req nor a slug is left out. With no total reported, a stop at 50 pages is not flagged (section 12). |
+| `oracle` | 100 rows a page until the reported total, an empty page, or 20,000 rows. That bound, a page refused after the first, a page that only repeats earlier rows, and a list that ends short of the total are flagged STOPPED. | No description without `--lane`: every row is then unread. Its paging, lane filter and cap have no offline test (section 10). |
+| `sitemap` | Every distinct URL in the file, once. Sitemap indexes and `.gz` files are not followed. 100 or more Workday URLs are flagged: the Workday siteMap.xml files tried stopped at 100. | No location or text without `--lane`: every row is then unread. With it, a URL that carries no title has its page read for the JSON-LD title, in the lane or not (at most 2,000 such pages, `--cap 0` included, flagged; a second URL for a req whose page already answered is skipped; a page that answers with no title is flagged), and lane rows are read (a posting listed under several locale paths once: an English page when there is one). A Phenom page with no JobPosting JSON-LD is read from the page's own data (section 12). The note counts the lane rows read with no place: the place gate drops them unless the pay line names a home place (section 4). Every page read counts against `--cap`, flagged; a row whose page is refused stays unread. |
 
 ## 8. The weekly delta
 
@@ -312,7 +356,8 @@ and records that decision in its run log.
 ## 9. What answered
 
 The private version these adapters come from was run against live sites in the weeks before this
-was published. In its last full run, each kind in section 7 answered on at least one site.
+was published. In its last full run, each kind then in section 7 answered on at least one site
+(`oracle` and `jibe` were added later, in November 2026).
 Refusals in that run: one Greenhouse token returned 404, one Workday tenant returned 502 part-way,
 one Phenom site returned 404 to the search call, and one Avature site returned 202 with no rows.
 Eightfold's older apply API returned 403 on the tenant tried, and a Phenom `GET /api/jobs` route
@@ -330,7 +375,10 @@ code: the gates, the band readers, each bound and flag named in section 7, a ref
 for nine of the adapters, the settings checks, the census readings, the weekly delta. It prints
 how many were caught, survived or skipped; one is caught by not finishing (without the Avature
 page bound its test never ends). On 22 Dec 2026 the list had 587 entries and none was skipped:
-529 were caught and 58 survived. The 58 are all entries whose names start `verdict:`, on
+529 were caught and 58 survived. 101 entries added or rewritten after that run, most of them for
+remote postings (sections 4 and 12), bring the list to 684. Run by themselves, those 101 are
+each caught; the full list was not run again. The 58 are
+all entries whose names start `verdict:`, on
 `job_scanner.py`'s regex reading of clearance wording. `held_clearance.py` decides what must
 already be held, so `clearance_verdict` gives the same verdict whether that reading says ACTIVE
 REQUIRED or OBTAINABLE, and a test of the verdict cannot catch an entry that only moves a
@@ -343,8 +391,8 @@ The list was chosen by hand, and a rule outside it can still be untested. Gaps t
 the census's `--show` printing, the wording of most notes beyond the flags, and everything only a
 live service can show, which is all of what sections 7 and 9 say about how the services answer.
 For the split of a capped Workday list, section 12 names rules that no test pins.
-The Oracle adapter (`oracle`) has no offline test and no entry in the list: its paging, its lane
-filter and its `--cap` are not pinned.
+The Oracle adapter (`oracle`) has one offline check and one entry in the list, both for a title that
+is a number: its paging, its lane filter and its `--cap` are not pinned.
 
 **What the comparisons below do not cover.** The replay, the live pairs and the 316 saved postings
 were all run before three later rules: the clearance verdict that reads a level said to be
@@ -561,8 +609,7 @@ fixed here:
     that is not a list, or a posting in it that is not an object, stops that slice: the postings
     already read are kept, the reason is in the CAPPED flag, and no further slice is asked for.
   - Among the rules no test pins: the figure 6,000; the bound inside the second level; the count
-    being of distinct postings; the reason given for a capped slice that has no second facet; and
-    that a total above 2,000, or 2,000 rows with no total, is flagged STOPPED and not split.
+    being of distinct postings; and the reason given for a capped slice that has no second facet.
 - The clearance verdict (section 5) splits clauses at periods and semicolons, so an abbreviation
   such as "U.S." starts a new clause. In the same clause, an obtaining word in the 80 characters
   before the level or the 60 after "required" excuses the requirement even when it is about something
@@ -623,3 +670,29 @@ fixed here:
 - The delta's Markdown cells escape HTML and Markdown marks, so the raw `.md` file shows `&lt;`,
   `&amp;` and backslashes (`\_`) that a Markdown viewer renders away. URLs are written as they
   are, except that `|`, `<`, `>`, a space, a backtick, `[`, `]`, `(` and `)` are percent-encoded.
+- Some career pages give every location of a posting one postal address in their JSON-LD, so
+  a second location reads as the first one again. Two readers of the page itself add the remote
+  one. When `jobLocation` lists a place more than once, the scanner looks for a plain `<ul>` with
+  as many `<li>` items as `jobLocation` has entries (2 to 12 items of at most 120 characters, with
+  no markup inside), one of them naming the repeated town, and reads the items that do not name
+  it. A page read from a sitemap has its labelled "Location(s)" field read too, one place or a
+  list, in one markup (`item--name`, `item--value`). In a sample of 30 job pages of one site, 11
+  listed a remote place and the JSON-LD gave the head office for each of them: the first reader
+  kept 4, the second 11. Of the names either finds, one that says remote or telework is added as
+  the page writes it when it carries a home-country mark, or when every place in the JSON-LD
+  carries one (or there is none) and the name is not on the foreign list. A bare "Remote" beside an
+  office in "Pune, MH, IN", or beside "Peoria, IL" with no country, is left out. When no name can be
+  taken and one is on the foreign list ("Canada - Remote"), that one is added to the location, which
+  does not pass on it. What is still missed: a second location in another markup, or only in a sentence
+  such as "can be filled from any state". What can be added wrongly: an item of a list that happens
+  to fit the first reader (same count, names the town, has an item with the word Remote). The cases
+  run are made-up pages in `tests/test_gates.py`.
+- A Phenom job page can be live and carry no JobPosting JSON-LD. On 22 Dec 2026 that was so for 15
+  of 237 lane pages on nine such sitemaps, on four of the nine, and every one had been posted
+  since 15 Dec; newer pages with JSON-LD were found on the same sites. Until then such a row had no
+  place and no posting text, and the place gate dropped it: the newest postings, unseen. The
+  posting is now read from the page's own data (`phApp.ddo`, `jobDetail`): title, description, date,
+  req, every listed place, and a location type of exactly "Remote" (section 4). The JSON-LD is still
+  used when there is one. Pay in the data's own fields is not read, and neither is what the page
+  prints outside the data, unless the data holds no description: the page's text is then read in
+  its place. On a site that is not Phenom's, a page with neither has its text read and no place.

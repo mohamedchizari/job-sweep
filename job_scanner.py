@@ -16,6 +16,7 @@ the posting itself publishes: the pay band, the location and the clearance wordi
               detail endpoint.
   Phenom      the site's own search call, POST /widgets.
   Jibe        iCIMS Attract career sites: GET /api/jobs?page=N&limit=100, with totalCount.
+  Oracle      Recruiting Cloud's public list; the description is on a detail endpoint.
   Avature     HTML only, but enumerable: /careers/SearchJobs/?jobOffset=N (or ?folderOffset=N)
   JSON-LD     one extractor for any site that emits schema.org JobPosting.
   Liveness    the LIST endpoint is truth. A detail page that still renders is NOT evidence a
@@ -470,6 +471,7 @@ def ld_location(jp):
     locs = (jp or {}).get("jobLocation") or []
     if isinstance(locs, str): locs = [{"address": locs}]
     if isinstance(locs, dict): locs = [locs]
+    if not isinstance(locs, list): locs = []           # a number or true is no place
     out = []
     for l in locs:
         a = (l or {}).get("address") if isinstance(l, dict) else None
@@ -481,6 +483,70 @@ def ld_location(jp):
     if str((jp or {}).get("jobLocationType", "")).upper() == "TELECOMMUTE": out.append("Remote")
     return "; ".join(x for x in out if x)
 
+PAGE_DATA = re.compile(r"phApp\.ddo\s*=\s*(?=\{)")
+
+def page_jobposting(page):
+    """The posting a Phenom job page keeps in its own data (phApp.ddo, jobDetail), in the shape of a JSON-LD
+    JobPosting, or {}. Read only when the page has no JobPosting JSON-LD: on 22 Dec 2026 that was 15 of 237 lane
+    pages on nine Phenom sitemaps, every one live and posted since 15 Dec, so the place gate dropped the newest
+    postings for want of a place. A posting that is gone leaves no job in that data. A job whose data holds no
+    description takes the page itself as one, so the page's text is read. "far" is true when the data's
+    location type is exactly Remote: with_remote then marks the places, as it does for a title that says so."""
+    m = PAGE_DATA.search(page or "")
+    if not m: return {}
+    try: job = json.JSONDecoder().raw_decode(page[m.end():])[0]
+    except ValueError: return {}
+    for key in ("jobDetail", "data", "job"): job = job.get(key) if isinstance(job, dict) else None
+    if not isinstance(job, dict) or not isinstance(job.get("title"), str) or not job["title"].strip(): return {}
+    listed = job.get("multi_location") if isinstance(job.get("multi_location"), list) else []
+    places = [(p.get("location") or p.get("cityStateCountry")) if isinstance(p, dict) else p for p in listed]
+    one = job.get("cityStateCountry") or job.get("location")
+    far = str(job.get("locationType") or "").strip().lower() == "remote"      # the field also says "Not Remote"
+    places = [p for p in places if isinstance(p, str) and p.strip()] or ([one] if isinstance(one, str) and one.strip() else ["Remote"] if far else [])
+    told = job.get("description") if isinstance(job.get("description"), str) else ""
+    return {"title": job["title"], "description": told if strip_html(told) else page, "far": far,
+            "datePosted": job.get("postedDate"), "jobLocation": [{"address": p} for p in places],
+            "identifier": {"value": job.get("reqId") or job.get("jobId")}}
+
+PLACE_REMOTE = re.compile(r"\b(?:remote|telework)\b", re.I)   # not the settings' remote words: "anywhere" and "nationwide" also turn up in street and company names
+
+def _remote_names(names, ld):
+    """Of the names a page itself gives a posting's locations, those that say remote or telework and can be in the
+    home country. `ld` is the list of places in the page's structured data. A name that carries a home-country
+    mark counts. One with no mark counts when every place in `ld` carries one (or `ld` is empty) and the name is not on the foreign list:
+    a bare "Remote" beside an office in "Pune, MH, IN" is left out, because that list holds names, not country codes.
+    When none of them can, those on the foreign list are returned: the location then names them, and does not pass on them."""
+    home = all(S.home.search(x) for x in ld)
+    says = [x for x in names if PLACE_REMOTE.search(NOT_REMOTE.sub(" ", x))]           # "Austin (not remote)" does not
+    return [x for x in says if S.home.search(x) or (home and not S.foreign.search(x))] or [x for x in says if S.foreign.search(x)]
+
+_UL_PLAIN = re.compile(r"<ul[^>]*>((?:\s*<li[^>]*>[^<]{1,120}</li>){2,12})\s*</ul>", re.I)
+_LI_PLAIN = re.compile(r"<li[^>]*>([^<]{1,120})</li>", re.I)
+
+def ld_listed_remote(jp, page):
+    """Some pages give every location of a posting one postal address in their JSON-LD (the head
+    office), so a second location such as "United States - Remote" reads as the first one again.
+    When jobLocation lists a place more than once, look on the page for a plain <ul> with as many
+    <li> items as jobLocation has entries (2 to 12, each of at most 120 characters), one of them naming the repeated town: those items are
+    the page's own names for the locations. Returns the ones that do not name that town and that
+    _remote_names takes, else []. A page can repeat the town in several such lists: the first one with a
+    remote place that can be at home is the one read, and without one the first with a remote place abroad."""
+    locs = (jp or {}).get("jobLocation") or []
+    if not isinstance(locs, list) or len(locs) < 2: return []
+    names = [ld_location({"jobLocation": l}) for l in locs]
+    rep = [n for n in names if n and names.count(n) > 1]
+    if not rep: return []
+    key = rep[0].split(",")[0].strip().lower()
+    if len(key) < 3: return []
+    abroad = []
+    for m in _UL_PLAIN.finditer(page or ""):
+        items = [html.unescape(x).strip() for x in _LI_PLAIN.findall(m.group(1))]
+        if len(items) != len(locs) or not any(key in x.lower() for x in items): continue
+        more = _remote_names([x for x in items if key not in x.lower()], [n for n in names if n])
+        if any(S.home.search(x) or not S.foreign.search(x) for x in more): return more
+        abroad = abroad or more
+    return abroad
+
 def ld_expired(jp):
     vt = (jp or {}).get("validThrough")
     if not vt: return False
@@ -490,7 +556,7 @@ def ld_expired(jp):
         return False
 
 def enrich_from_page(row, sess, fields=None):
-    """Fetch the detail page and read its JSON-LD; when the page has none, its text. For lists that
+    """Fetch the detail page and read its JSON-LD; without one, a Phenom page's own data; without either, its text. For lists that
     carry no salary, place or text (iCIMS, Avature, sitemaps, feeds). row["_detail"] says how the
     read went, so the adapter's note can count the reads that failed. `fields`, when given, is
     called with the row and the page of a read that answered, before the JSON-LD is read: a
@@ -503,13 +569,17 @@ def enrich_from_page(row, sess, fields=None):
             return row
         row["_detail"] = "ok"
         if fields: fields(row, r.text)
-        jp = jsonld_jobposting(r.text)
+        jp = jsonld_jobposting(r.text) or page_jobposting(r.text)
         if jp:
             if not row.get("title") and isinstance(jp.get("title"), str) and jp["title"].strip():
                 row["title"] = re.sub(r"[\ud800-\udfff]", "", strip_html(jp["title"])).strip()[:300]   # any adapter's untitled row
             row["text"] = (row.get("text", "") + " " + strip_html(jp.get("description", "")))[:60000]
             row["posted"] = row.get("posted") or str(jp.get("datePosted") or "")[:10]
-            row["location"] = row.get("location") or ld_location(jp)
+            if not row.get("location"):
+                row["location"] = ld_location(jp)
+                if jp.get("far") is True: row["location"] = with_remote(row["location"], str(jp.get("title") or ""), "", said=True)
+                more = ld_listed_remote(jp, r.text)   # one address for every location: the page's own list names them
+                if more: row["location"] = "; ".join(list(dict.fromkeys(row["location"].split("; "))) + more)
             row["valid_through"] = str(jp.get("validThrough") or "")[:10]
             row["expired"] = "YES" if ld_expired(jp) else ""
             row["openings"] = jp.get("totalJobOpenings", "")
@@ -549,8 +619,8 @@ def greenhouse(token, sess, deep=False, **_):
                          updated=(j.get("updated_at") or "")[:10],
                          deadline=(j.get("application_deadline") or "")[:10] if j.get("application_deadline") else ""))
         # Salary is NOT on the list call. It needs one request per job. The band is the level
-        # gate, so fetch it for every row that names a home place or a remote word; --deep fetches it for all rows.
-        if deep or S.metro.search(rows[-1]["location"]):
+        # gate, so fetch it for every row that names a home place or a remote word, or that with_remote marks; --deep fetches it for all rows.
+        if deep or S.metro.search(with_remote(rows[-1]["location"], str(rows[-1]["title"] or ""), rows[-1]["text"])):
             try:
                 d = sess.get(f"https://boards-api.greenhouse.io/v1/boards/{token}"
                              f"/jobs/{j['id']}?pay_transparency=true", headers=UA, timeout=TIMEOUT)
@@ -665,7 +735,7 @@ def eightfold(spec, sess, lane=None, **_):
             ts = p.get("postedTs") or p.get("t_create")
             if isinstance(ts, (int, float)):   # epoch, ms when > 1e10
                 ts = datetime.fromtimestamp(ts / 1000 if ts > 1e10 else ts, timezone.utc).date().isoformat()
-            rows.append(dict(req=str(p.get("displayJobId") or p.get("id", "")), title=p.get("name", ""),
+            rows.append(dict(req=str(p.get("displayJobId") or p.get("id", "")), title=str(p.get("name") or ""),
                 location="; ".join(l for l in locs if l), text="",
                 url=pu if pu.startswith("http") else f"https://{host}{pu}",
                 posted=str(ts or "")[:10], _pid=str(p.get("id") or "")))
@@ -676,11 +746,11 @@ def eightfold(spec, sess, lane=None, **_):
             bound = "  <-- STOPPED at the 5,000-row bound; the list is longer"; break
         time.sleep(PAUSE)
     # The list carries no description. /api/pcsx/position_details -> data.jobDescription, fetched for
-    # rows that name a home place or a remote word (the same rule as the Greenhouse band fetch), and with --lane for lane
+    # rows that name a home place or a remote word or whose title says remote, and with --lane for lane
     # titles only: a large tenant needs more than a thousand detail reads otherwise.
     n = 0
     for row in rows:
-        if not S.metro.search(row["location"]): continue      # fails the place gate whatever its text says
+        if not S.metro.search(with_remote(row["location"], row["title"], "")): continue   # not read, and fails the place gate
         row["unread"] = "YES"                                 # until its description has been read
         if not row.get("_pid") or (lane and not lane.search(row["title"])): continue
         try:
@@ -731,7 +801,7 @@ def _wd_capped(total):
 
 def _wd_row(p, tenant, shard, site):
     return dict(req=p.get("bulletFields", [""])[0] if p.get("bulletFields") else "",
-                title=p.get("title", ""), location=p.get("locationsText", ""),
+                title=str(p.get("title") or ""), location=p.get("locationsText", ""),
                 text="", url=f"https://{tenant}.{shard}.myworkdayjobs.com"
                             f"/{site}{p.get('externalPath','')}",
                 posted=p.get("postedOn", ""), _path=p.get("externalPath", ""))
@@ -1447,6 +1517,20 @@ def _sitemap_slug_row(u):
 SITEMAP_UNTITLED_MAX = 2000   # untitled pages read per sitemap at most, --cap 0 included: each is a whole page
 SITEMAP_WALL_RUN = 3          # refusals in a row (HTTP 403, 429 or 503) that end a sitemap's page reads: a wall
 
+LABELLED_PLACES = re.compile(r'<span class="item--name">\s*Locations?(?:\(s\))?\s*</span>\s*<span class="item--value">(.{0,3000}?)</span>', re.S | re.I)
+
+def _sitemap_places(row, page):
+    """The remote places of a job page read from a sitemap, where the JSON-LD gives the head office's address
+    for them, without TELECOMMUTE. One career-site layout prints them in a labelled "Location(s)" field: one place,
+    or a list with one place per <li>. The places that _remote_names takes are added after the JSON-LD's own, as
+    the page writes them. A page without the field, or with no such place in it, sets nothing."""
+    ld = [x for x in ld_location(jsonld_jobposting(page) or page_jobposting(page)).split("; ") if x]
+    listed = []
+    for value in LABELLED_PLACES.findall(page):
+        listed += [strip_html(x).strip() for x in (re.findall(r"<li[^>]*>(.*?)</li>", value, re.S) or [value])]
+    more = _remote_names(listed, ld)
+    if more: row["location"] = "; ".join(dict.fromkeys(ld + more))
+
 def sitemap(url, sess, cap=400, lane=None, **_):
     """A jobs sitemap: one row per distinct, non-empty <loc> (stripped; XML's own entities and numeric references decoded), the title
     read from the URL (_sitemap_slug_row). Sitemap indexes and .gz files are not followed. A sitemap row has
@@ -1456,7 +1540,7 @@ def sitemap(url, sess, cap=400, lane=None, **_):
     locale's, is not read), and a lane-titled row gets its JSON-LD, once for a posting listed under several locale paths (an English page when there is one); every other row stays unread. Every page
     read counts against the cap, titled or not, and untitled pages stop at SITEMAP_UNTITLED_MAX whatever the
     cap; SITEMAP_WALL_RUN refusals in a row (403, 429, 503) end the reads as a wall. The note counts what any of
-    these left unread, and the pages that answered without a title."""
+    these left unread, the pages that answered without a title, and the lane rows read with no place."""
     r = sess.get(url, headers=UA, timeout=TIMEOUT)
     if r.status_code != 200: return [], f"sitemap {url}: HTTP {r.status_code}"
     found = [x for x in (_xml_text(u.strip()) for u in re.findall(r"<loc>([^<]+)</loc>", r.text)) if x]
@@ -1486,7 +1570,7 @@ def sitemap(url, sess, cap=400, lane=None, **_):
                 if cap and reads >= cap: untitled_capped += 1; continue
                 if untitled_reads >= SITEMAP_UNTITLED_MAX: untitled_over += 1; continue
                 key = row["req"]          # the URL's req: the page's JSON-LD identifier may replace it
-                enrich_from_page(row, sess); time.sleep(PAUSE); reads += 1; untitled_reads += 1
+                enrich_from_page(row, sess, _sitemap_places); time.sleep(PAUSE); reads += 1; untitled_reads += 1
                 refused_run = refused_run + 1 if row.get("_detail") in wall else 0   # untitled read
                 if row.get("_detail") != "ok": continue
                 if key: answered.add(key)
@@ -1499,12 +1583,13 @@ def sitemap(url, sess, cap=400, lane=None, **_):
             if twin[k] and best[twin[k]][0] != k: same_req += 1; continue   # another locale of a posting that is read once
             in_lane += 1
             if cap and reads >= cap: lane_skipped += 1; continue
-            enrich_from_page(row, sess); time.sleep(PAUSE); reads += 1
+            enrich_from_page(row, sess, _sitemap_places); time.sleep(PAUSE); reads += 1
             refused_run = refused_run + 1 if row.get("_detail") in wall else 0       # lane read
             if row.get("_detail") == "ok": row["unread"] = ""; n += 1
     workday_urls = sum(1 for u in locs if WORKDAY_HOST.search(u))
+    no_place = sum(1 for row in rows if row.get("unread") == "" and not row["location"])
     return rows, (f"sitemap {url}: {len(locs)} URLs" + (f" ({len(found) - len(locs)} repeated URLs dropped)" if len(found) > len(locs) else "")
-                  + f", {n} lane rows read"
+                  + f", {n} lane rows read" + (f" ({no_place} with no place: the place gate drops them unless the pay line names a home place)" if no_place else "")
                   + (f", {titled} of {untitled} untitled pages gave a title" if untitled else "")
                   + (f", {same_req} more URLs for a req already read not read" if same_req else "")
                   + ("" if lane else " (none: pass --lane, or no row can pass the place gate)") + failed_reads(rows)
@@ -1556,7 +1641,7 @@ def oracle(spec, sess, lane=None, cap=400, **_):
             if jid and jid in seen_ids: continue   # a posting added mid-run shifts the pages by one
             seen_ids.add(jid); new += 1
             locs = [j.get("PrimaryLocation") or ""] + [x.get("Name") or "" for x in j.get("secondaryLocations") or []]
-            rows.append(dict(req=str(j.get("Id", "")), title=j.get("Title", ""),
+            rows.append(dict(req=str(j.get("Id", "")), title=str(j.get("Title") or ""),
                              location="; ".join(dict.fromkeys(x for x in locs if x)),
                              text=strip_html(" ".join(str(j.get(k) or "") for k in
                                   ("ShortDescriptionStr", "ExternalResponsibilitiesStr", "ExternalQualificationsStr")))[:60000],
@@ -1734,6 +1819,41 @@ def clearance_blocks(r):
     """True when the settings say to drop postings that ask for an active clearance, and this one does."""
     return S.drop_active_clearance and r["clearance"] == "ACTIVE REQUIRED"
 
+TITLE_REMOTE = re.compile(r"\bremote(?:\s*(?:[-\u2013,:/(\[]\s*)?(?:US|U\.S\.|USA|United States))?\s*(?:[)\]]\s*)?$", re.I)
+TEXT_REMOTE = re.compile(r"\bthis (?:role|position|job) is (?:an? )?(?:(?:fully|completely|100%) )?remote\b"
+                         r"|\blocation: ?(?:(?:US|U\.S\.|USA|United States) ?[-\u2013,]? ?)?(?:(?:fully|100%) )?remote\b", re.I)
+TEXT_IF = re.compile(r"\b(?:if|whether(?: or not)?|when|where|unless) $", re.I)      # "If this position is remote, you need a private workspace."
+TEXT_NO = re.compile(r"(?:[ -](?:work(?:ing)?|options?|eligible))?"      # "Location: Remote work is not available", "This job is remote: No"
+                     r"(?: (?:(?:is|are|will|can) ?not|(?:is|are|wo|ca)n['\u2019]t)\b| not (?:available|offered|possible|permitted|allowed)\b| ?[?:] ?(?:no|none|n/a)\b)"
+                     r"|[ -]sensing\b", re.I)
+
+def _text_says_remote(text):
+    """True when a sentence such as "This role is remote", a field such as "Job Location: Remote", or the settings'
+    own metro.remote_wording says so. A sentence or field does not count after "if", "whether", "when", "where" or
+    "unless", when it goes on to say no, or when a place on the foreign list follows within 40 characters of the same sentence
+    with no home-country mark there."""
+    if S.remote_wording and S.remote_wording.search(text): return True
+    for m in TEXT_REMOTE.finditer(text):
+        if TEXT_IF.search(text[max(0, m.start() - 20):m.start()]) or TEXT_NO.match(text, m.end()): continue
+        near = re.split(r"(?<![A-Z])\.|[;|]", text[m.end():m.end() + 40])[0]      # to the end of the sentence; "U.S." does not end one
+        if S.home.search(near) or not S.foreign.search(near): return True
+    return False
+
+def with_remote(where, title, text, said=False):
+    """The location, with "<place> - Remote" added for each listed place in the home country (not for one it calls
+    "not remote") when the posting itself says the role is remote: a title that ends in "remote", its text (_text_says_remote), or, `said`, the location type in a
+    page's own data. Some employers list the state or the office a remote hire is filed under
+    and say remote nowhere in the location. A place with no home-country mark is left alone: the foreign list is
+    short, so "Ottawa, ON, CA - Remote" would pass. Nothing is added when the location passes as it stands, when
+    it would still not pass (metro.accept_remote false), or when the remote place is abroad: the location names a
+    remote place already and fails on it, or the title names a place on the foreign list and no home-country mark,
+    whose capitals do not matter there (a title taken from an address says "Us Or Canada")."""
+    if in_metro(where) or not (said or TITLE_REMOTE.search(NOT_REMOTE.sub(" ", title)) or _text_says_remote(text)): return where
+    if S.remote.search(NOT_REMOTE.sub(" ", where)): return where                       # "Remote - Canada; United States"
+    if S.foreign.search(title) and not (S.home.search(title) or S.home.search(title.upper())): return where   # "Controller, Canada (Remote)"
+    more = "; ".join([where] + [f"{p.strip()} - Remote" for p in re.split(r"[;|]", where) if S.home.search(p) and not NOT_REMOTE.search(p)])
+    return more if in_metro(more) else where
+
 def place_ok(r):
     """The location passes in_metro, or the band read for this posting is labelled with a home place.
     A band label is tested against the places only: "the range for remote employees" must not put
@@ -1823,14 +1943,14 @@ def main():
     ap.add_argument("--candidates", action="store_true", help="also run the `candidates` section of the settings")
     ap.add_argument("--lane", action="store_true",
                     help="read details for titles in the lane only (iCIMS, Avature, Eightfold); "
-                         "Workday and sitemap details are read only with this flag")
+                         "Workday, Oracle and sitemap details are read only with this flag")
     ap.add_argument("--floor", type=int, help="pay floor for this run; default: pay_floor in the settings")
     ap.add_argument("--out", default="roles.csv", help="the CSV of kept roles (default: roles.csv)")
     ap.add_argument("--deep", action="store_true",
                     help="per-job detail fetch (Greenhouse salary) for every row. Slow.")
     ap.add_argument("--cap", type=int, default=400,
                     help="most rows or detail pages read per employer by the adapters that take a cap "
-                         "(iCIMS, Workday details, Avature, sitemap); 0 = no cap, though Avature still "
+                         "(iCIMS, Workday and Oracle details, Avature, sitemap); 0 = no cap, though Avature still "
                          "stops at 200 pages and a sitemap reads at most 2,000 pages for their titles (default: 400)")
     ap.add_argument("--delta", help="write a markdown delta: the band gate against the title gate in the settings")
     a = ap.parse_args()
@@ -1871,8 +1991,9 @@ def main():
             rows, note = [], f"{name}: {type(e).__name__} {e}"
         walls.append(note); print("  " + note)
         for r in rows:
-            for k in ("title", "location", "text", "req", "url"):   # an API's explicit null is not a string
-                r[k] = r.get(k) or ""
+            for k in ("title", "location", "text", "req", "url"):   # an API's explicit null is not a string, nor is a number
+                r[k] = str(r.get(k) or "")
+            r["location"] = with_remote(r["location"], r["title"], r["text"])
             hay = f"{r['title']} {r['text']}"
             b = bands(hay)
             ctx, lo, hi = metro_band(b)
