@@ -407,9 +407,9 @@ def clearance_verdict(t):
 # ---------------------------------------------------------------- JSON-LD
 # schema.org JobPosting, embedded in the detail page as application/ld+json. One parser for every
 # site that emits it. baseSalary is read when it is there; Greenhouse boards are read through
-# pay_transparency instead.
+# pay_transparency instead. Some sites write the plus sign of that type as an HTML entity (ld&#x2B;json): read too.
 
-LD = re.compile(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.S | re.I)
+LD = re.compile(r'<script[^>]+type=["\']application/ld(?:\+|&#x2b;|&#43;|&plus;)json["\'][^>]*>(.*?)</script>', re.S | re.I)
 
 def _flatten(obj):
     if isinstance(obj, list):
@@ -1368,21 +1368,42 @@ WORKDAY_JOB = re.compile(r"https?://[^/]+\.(?:myworkdayjobs\.com/(?:[a-z]{2}-[a-
                          r"|myworkdaysite\.com/(?:[a-z]{2}-[a-z]{2}/)?recruiting/[^/]+/[^/]+)/job/[^/]+/(.+?)_([a-z]{0,5}-?\d[\w-]*)$", re.I)
 WORKDAY_HOST = re.compile(r"\.myworkday(?:jobs|site)\.com/", re.I)
 
+# Reqs as some career sites write them in a job URL, and a locale path segment such as en, us or nl-nl.
+_REQ_LETTERED = re.compile(r"^(?=.*\d{3})[A-Za-z][A-Za-z_]{0,11}(?:-[A-Za-z]{1,4})?-?\d+(?:-\d+)*$")   # r123456, ab-012, r-abc-0123, ab_cd-1-234567
+_REQ_SHORT = re.compile(r"^[A-Za-z]{1,4}-?\d{4,}$")                  # one to four letters, an optional dash, four or more digits
+_LOCALE_SEG = re.compile(r"^[a-z]{2}(?:[-_][A-Za-z]{2})?$")
+
+def _long_req(s):
+    """A req written as one run of eight or more capitals and digits, four of the digits together."""
+    return bool(re.match(r"^[A-Z0-9]{8,}$", s) and re.search(r"\d{4}", s))
+
 def _sitemap_slug_row(u):
-    """Row from a sitemap URL. Six shapes, tried in this order:
+    """Row from a sitemap URL. Eleven shapes, tried in this order:
     1. Workday's .../job/<place>/<Title-Slug>_<req> (WORKDAY_JOB, the query string aside; the title from the slug
        before the req; the place is left to the page; any other Workday URL gets no title, so the sitemap adapter
        reads the page for it);
     2. an untitled detail URL, .../jobdetails?id=<req>, any id, with or without a locale suffix such as _en or
        _en-us (no title: the sitemap adapter reads the page for it);
     3. the .../job/<req>/<Title-Slug> shape of some Phenom career sites (a req of up to four letters, an
-       optional dash and four or more digits, then only digits, dashes or underscores; never on a Workday host);
-    4. .../jobs/<title-and-place>---<state>---<year>-<id>-jobs (seen on some boards: title and city run together
+       optional dash and four or more digits, then only digits, dashes or underscores, or a req written as one
+       run of eight or more capitals and digits; never on a Workday host);
+    4. .../jobs/<req>/<title-slug> (a req that starts with letters and ends in digits, three digits together
+       somewhere in it, such as r123456, ab-012 or r-abc-0123);
+    5. .../jobs/<req> with nothing after it (a req of one to four letters, an optional dash and four or more
+       digits; no title: the sitemap adapter reads the page for it);
+    6. .../job/<digits>-<title-slug> (five or more digits, a dash, then the slug, which may end in the place);
+    7. .../<title-slug>/job/<id> (a slug with a dash in it before /job/, never a locale such as en-us; an id
+       with a digit in it);
+    8. .../job/<slug>/<slug>/<req> (two slugs, then a req of one to four letters, an optional dash and four or
+       more digits: both slugs make the title, in the URL's order, because the URL does not say which one is the
+       place);
+    9. .../jobs/<title-and-place>---<state>---<year>-<id>-jobs (seen on some boards: title and city run together
        before the first '---'; the id comes after the year);
-    5. .../<title-slug>/<company-id>/<job-id> (a URL that ends in two or more all-digit segments: the title is the
-       last segment that is not all digits);
-    6. .../<title-slug>/<id>/ (the title from the segment before the id).
-    Slug titles are percent-decoded. The page's JSON-LD fills title, place and text for lane rows."""
+    10. .../<title-slug>/<company-id>/<job-id> (a URL that ends in two or more all-digit segments: the title is
+        the last segment that is not all digits);
+    11. .../<title-slug>/<id>/ (the title from the segment before the id).
+    Shapes 4 to 8 are read from the path alone, a query string or fragment aside. Slug titles are percent-decoded.
+    The page's JSON-LD fills title, place and text for lane rows."""
     u = u.strip()
     parts = u.rstrip("/").split("/")
     wd = WORKDAY_JOB.match(u.split("?")[0].rstrip("/"))
@@ -1394,8 +1415,21 @@ def _sitemap_slug_row(u):
     if jd:
         return dict(req=jd.group(1), title="", location="", text="", url=u, posted="", unread="YES")
     if (len(parts) >= 3 and not WORKDAY_HOST.search(u) and parts[-3] == "job"
-            and re.match(r"^[A-Za-z]{0,4}-?\d{4,}[\d_-]*$", parts[-2]) and not parts[-1].isdigit()):
+            and (re.match(r"^[A-Za-z]{0,4}-?\d{4,}[\d_-]*$", parts[-2]) or _long_req(parts[-2])) and not parts[-1].isdigit()):
         return dict(req=parts[-2], title=_slug_title(parts[-1]), location="", text="", url=u, posted="", unread="YES")
+    p = u.split("?")[0].split("#")[0].rstrip("/").split("/")   # the path alone: some sites put a query string on every job URL
+    if len(p) >= 6 and p[-3] == "jobs" and _REQ_LETTERED.match(p[-2]) and re.search(r"[A-Za-z]", p[-1]):
+        return dict(req=p[-2], title=_slug_title(p[-1]).title(), location="", text="", url=u, posted="", unread="YES")
+    if len(p) >= 5 and p[-2] == "jobs" and _REQ_SHORT.match(p[-1]):
+        return dict(req=p[-1], title="", location="", text="", url=u, posted="", unread="YES")    # no title in the URL: the page gives it
+    idslug = re.match(r"^(\d{5,})-([A-Za-z].*)$", p[-1]) if len(p) >= 5 and p[-2] == "job" else None
+    if idslug:
+        return dict(req=idslug.group(1), title=_slug_title(idslug.group(2)).title(), location="", text="", url=u, posted="", unread="YES")
+    if (len(p) >= 6 and p[-2] == "job" and "-" in p[-3] and re.search(r"[A-Za-z]", p[-3]) and not _LOCALE_SEG.match(p[-3])
+            and re.match(r"^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$", p[-1]) and re.search(r"\d", p[-1])):
+        return dict(req=p[-1], title=_slug_title(p[-3]).title(), location="", text="", url=u, posted="", unread="YES")
+    if len(p) >= 7 and p[-4] == "job" and _REQ_SHORT.match(p[-1]) and re.search(r"[A-Za-z]", p[-3]) and re.search(r"[A-Za-z]", p[-2]):
+        return dict(req=p[-1], title=_slug_title(p[-3] + "-" + p[-2]).title(), location="", text="", url=u, posted="", unread="YES")
     m = re.match(r"(.+?)---[a-z-]+---\d{4}-(\d+)-jobs$", parts[-1]) if parts else None
     if m:
         return dict(req=m.group(2), title=_slug_title(m.group(1)).title(),
@@ -1419,7 +1453,7 @@ def sitemap(url, sess, cap=400, lane=None, **_):
     no location and no text, so it cannot pass the place gate until its page is read. With --lane, rows are
     taken in sitemap order: a row whose URL carries no title has its page read for the JSON-LD title (that
     read is the row's only one; a second URL for a req whose page already answered, such as another
-    locale's, is not read), and a lane-titled row gets its JSON-LD; every other row stays unread. Every page
+    locale's, is not read), and a lane-titled row gets its JSON-LD, once for a posting listed under several locale paths (an English page when there is one); every other row stays unread. Every page
     read counts against the cap, titled or not, and untitled pages stop at SITEMAP_UNTITLED_MAX whatever the
     cap; SITEMAP_WALL_RUN refusals in a row (403, 429, 503) end the reads as a wall. The note counts what any of
     these left unread, and the pages that answered without a title."""
@@ -1428,6 +1462,17 @@ def sitemap(url, sess, cap=400, lane=None, **_):
     found = [x for x in (_xml_text(u.strip()) for u in re.findall(r"<loc>([^<]+)</loc>", r.text)) if x]
     locs = list(dict.fromkeys(found))
     rows = [_sitemap_slug_row(u) for u in locs]
+    # A posting listed under several locale paths (/en/jobs/x and /nl-nl/jobs/x): its page is read once, an English one when there is one.
+    best, twin = {}, [None] * len(rows)
+    for k, row in enumerate(rows):
+        if not (row["title"] and row["req"]): continue
+        segs = row["url"].split("?")[0].rstrip("/").split("/")[3:]
+        loc = [s.lower() for s in segs if _LOCALE_SEG.match(s)]
+        if not loc: continue
+        key = tuple(s for s in segs if not _LOCALE_SEG.match(s))
+        en = any(s == "en" or s.startswith(("en-", "en_")) for s in loc)
+        if key not in best or (en and not best[key][1]): best[key] = (k, en)
+        twin[k] = key
     n = in_lane = reads = untitled = untitled_reads = titled = no_title = same_req = 0
     lane_skipped = untitled_capped = untitled_over = 0
     answered = set()                      # reqs whose untitled page answered
@@ -1451,6 +1496,7 @@ def sitemap(url, sess, cap=400, lane=None, **_):
                 in_lane += 1; row["unread"] = ""; n += 1
                 continue
             if not lane.search(row["title"]): continue
+            if twin[k] and best[twin[k]][0] != k: same_req += 1; continue   # another locale of a posting that is read once
             in_lane += 1
             if cap and reads >= cap: lane_skipped += 1; continue
             enrich_from_page(row, sess); time.sleep(PAUSE); reads += 1

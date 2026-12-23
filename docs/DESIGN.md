@@ -290,7 +290,7 @@ for the title first.
 | `avature` | Result pages until one repeats or is empty. Stops at `--cap` rows or at 200 pages, flagged. A board is read as a `FolderDetail` board when its first result page links no `JobDetail` page, links a `FolderDetail` page, and holds `folderOffset=` or `folderRecordsPerPage=` anywhere in it; the note then says "FolderDetail links", also when a later result page is refused. It is paged with `folderOffset`. The step is the first of these that is above zero and no more than the jobs the first page links: the smallest `folderOffset` on that page, the smallest `folderRecordsPerPage` on it; failing both, the number of those jobs. When the first page prints "N results" and the rows listed come to another number, that is flagged; a list that reaches `--cap` with exactly that number of rows is not flagged as stopped. | Many tenants refuse plain HTTP clients with 406. That is a wall. On a `FolderDetail` board a job is the number its address ends in, before a closing "/" and anything from "?" or "#" on (the whole address when it ends in none); its title is the text of its first link that has words. The title comes from the address instead (the part before the number) when no link has words, or when two or more jobs on one result page carry the same words, on that page or an earlier one: such a text is taken for a button. Its location is the job page's City, State and Country fields when the page prints a city or a state and its JSON-LD names neither (it can hold a country and a postcode only). |
 | `successfactors_rss` | The feed. No total to check against. | Feed items are teasers; job pages are read for lane titles, and on the site tried they carried no JSON-LD, so the place comes from the title. |
 | `amazon` | Paged until empty or the reported hits. A stop at 10,000 rows, on HTTP 400 after the first page, or short of the reported hits is flagged. | The pay range is the lowest-to-highest market range, not a metro band, and is labelled so. |
-| `sitemap` | Every distinct URL in the file, once. Sitemap indexes and `.gz` files are not followed. 100 or more Workday URLs are flagged: the Workday siteMap.xml files tried stopped at 100. | No location or text without `--lane`: every row is then unread. With it, a URL that carries no title has its page read for the JSON-LD title, in the lane or not (at most 2,000 such pages, `--cap 0` included, flagged; a second URL for a req whose page already answered is skipped; a page that answers with no title is flagged), and lane rows are read. Every page read counts against `--cap`, flagged; a row whose page is refused stays unread. |
+| `sitemap` | Every distinct URL in the file, once. Sitemap indexes and `.gz` files are not followed. 100 or more Workday URLs are flagged: the Workday siteMap.xml files tried stopped at 100. | No location or text without `--lane`: every row is then unread. With it, a URL that carries no title has its page read for the JSON-LD title, in the lane or not (at most 2,000 such pages, `--cap 0` included, flagged; a second URL for a req whose page already answered is skipped; a page that answers with no title is flagged), and lane rows are read (a posting listed under several locale paths once: an English page when there is one). Every page read counts against `--cap`, flagged; a row whose page is refused stays unread. |
 
 ## 8. The weekly delta
 
@@ -329,13 +329,22 @@ that starts the sweep is tested with stand-ins for the canary call and the scann
 code: the gates, the band readers, each bound and flag named in section 7, a refused list call
 for nine of the adapters, the settings checks, the census readings, the weekly delta. It prints
 how many were caught, survived or skipped; one is caught by not finishing (without the Avature
-page bound its test never ends). On 25 Nov 2026 the clearance verdict rules survived and seven
-entries were skipped because their code had moved: both are known gaps.
+page bound its test never ends). On 22 Dec 2026 the list had 587 entries and none was skipped:
+529 were caught and 58 survived. The 58 are all entries whose names start `verdict:`, on
+`job_scanner.py`'s regex reading of clearance wording. `held_clearance.py` decides what must
+already be held, so `clearance_verdict` gives the same verdict whether that reading says ACTIVE
+REQUIRED or OBTAINABLE, and a test of the verdict cannot catch an entry that only moves a
+posting between the two. Which of the 58 are of that kind has not been sorted: a known gap. Of
+the seven entries skipped on 25 Nov 2026 because their code had moved, six point at the code
+again; the seventh, which read the obtaining wording before the active wording, was replaced
+by two entries on `clearance_verdict` itself.
 
 The list was chosen by hand, and a rule outside it can still be untested. Gaps that are known:
 the census's `--show` printing, the wording of most notes beyond the flags, and everything only a
 live service can show, which is all of what sections 7 and 9 say about how the services answer.
 For the split of a capped Workday list, section 12 names rules that no test pins.
+The Oracle adapter (`oracle`) has no offline test and no entry in the list: its paging, its lane
+filter and its `--cap` are not pinned.
 
 **What the comparisons below do not cover.** The replay, the live pairs and the 316 saved postings
 were all run before three later rules: the clearance verdict that reads a level said to be
@@ -579,10 +588,38 @@ fixed here:
   "Clearance Level Must Currently Possess: None Clearance Level Must Be Able to Obtain: Secret"
   reads `ACTIVE REQUIRED`: "currently possess" reaches the next label's "Clearance". Two edges
   of the field rule: "TS/SCI Required: None Waiver Eligible: Yes" reads `ACTIVE REQUIRED`
-  ("Waiver" always keeps), and "TS/SCI required - N. Virginia" reads `NONE STATED` ("N." is read
-  as an answer).
+  ("Waiver" always keeps), and "TS/SCI required - N. Dakota" reads `NONE STATED` ("N." is read
+  as an answer). Every verdict in this item is the regex reading's own. A sweep's verdict comes
+  from `clearance_verdict`: `ACTIVE REQUIRED` when `held_clearance.py` says a clearance must
+  already be held, and otherwise what `clearance_rule.py` returns with this reading as its
+  fallback, with `ACTIVE REQUIRED` turned into `OBTAINABLE`. So it differs on some of these
+  examples: "Secret clearance required; we can sponsor it after hire." reads `OBTAINABLE` in a
+  sweep, and "Secret clearance required and must obtain a CPA license" reads `ACTIVE REQUIRED`.
+- The sitemap URL shapes added after publication (`_sitemap_slug_row`) are read from the path
+  alone, and a URL can fit one by accident. Cases run on this version:
+  - `/jobs/analyst-2024/apply-now` reads the title 'Apply Now' and the req 'analyst-2024', where
+    the version before read the title 'Analyst 2024': a first segment that fits the req pattern
+    can be a title with a number in it. `/jobs/senior-analyst-2024/apply-now` reads as before.
+  - `/job/springfield-illinois/senior-controller/R-123456` reads the title 'Springfield Illinois
+    Senior Controller', where the version before read 'Senior Controller': both slugs make the
+    title, whichever holds the place.
+  - A dashed segment before `/job/` can be read as a title when it is not one:
+    `/zh-hans/job/R1234567` reads 'Zh Hans' and `/search-results/job/12345` reads 'Search
+    Results'. The version before read 'Job' for both.
+  - The pass that reads a posting once takes any path segment of two small letters, alone or
+    with a region as in `nl-nl`, for a locale. Of `/ny/jobs/senior-controller/1234567` and
+    `/co/jobs/senior-controller/1234567` only the first is read, where the version before read
+    both. The page to read is chosen from the URLs alone: with
+    `/nl-nl/jobs/r-000123/senior-controller` and `/en/jobs/r-000123/senior-controller` in one
+    sitemap and the English page answering 404, neither row is read. In both cases the note
+    counts the URL left out as one "for a req already read". A URL with no locale segment and
+    its `/en/` twin are not taken for one posting: both are read.
+- The `jibe` adapter stops after 50 pages of 100 rows. When the site reports no total, that
+  stop is not flagged: the note reads "totalCount not reported".
 - `posting_census.py` does not follow redirects, so a page that answers with a redirect (http
-  to https, a locale path) is reported with its 3xx status as not read.
+  to https, a locale path) is reported with its 3xx status as not read. It finds JSON-LD only in
+  a script whose type is written `application/ld+json`: the entity forms of the plus sign, which
+  the scanner reads since this version, give the census no JSON-LD.
 - The delta's Markdown cells escape HTML and Markdown marks, so the raw `.md` file shows `&lt;`,
   `&amp;` and backslashes (`\_`) that a Markdown viewer renders away. URLs are written as they
   are, except that `|`, `<`, `>`, a space, a backtick, `[`, `]`, `(` and `)` are percent-encoded.

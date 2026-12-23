@@ -85,7 +85,7 @@ flag.
 | `posting_census.py` | Second pass. Fetches each kept posting, saves its text, and quotes the clearance line, the pay line and the years-of-experience lines. |
 | `weekly_run.py` | Canary, sweep, and a delta against the previous run: walls, new roles, closed roles. |
 | `config.example.json` | Made-up settings to copy. |
-| `tests/` | Four offline test files and `run_all.sh`. `mutate.py` breaks rules of the code one at a time and expects the tests to fail. |
+| `tests/` | Five offline test files and `run_all.sh`. `mutate.py` breaks rules of the code one at a time and expects the tests to fail. |
 | `docs/DESIGN.md` | How each gate decides, what each adapter cannot see, and how this version was checked. |
 
 ## ATS kinds
@@ -104,7 +104,9 @@ flag.
 | `avature` | slug or base URL | HTML result pages, then each job page: its JSON-LD, or its text when it has none. A board that links `FolderDetail` pages instead of `JobDetail` pages is read too. |
 | `successfactors_rss` | careers host | The site's RSS feed, then the job page for lane titles. |
 | `amazon` | `category\|query` | amazon.jobs search JSON, United States, up to 10,000 rows. |
-| `sitemap` | sitemap URL | A jobs sitemap. The title comes from the URL: `/<title-slug>/<id>/`, Workday's `/job/<place>/<Title-Slug>_<req>`, the `/job/<req>/<Title-Slug>` of some Phenom sites and two more shapes (`_sitemap_slug_row`); a `jobdetails?id=<req>` URL carries none, and with `--lane` its page is read for it. Then the job page for lane titles. |
+| `jibe` | careers host or base URL | The site's job list JSON, 100 rows a page, with each job's full description. |
+| `oracle` | `host\|siteNumber` | Oracle Recruiting Cloud's public list, then a detail call for lane titles. No offline test covers this adapter yet. |
+| `sitemap` | sitemap URL | A jobs sitemap. The title comes from the URL: `/<title-slug>/<id>/`, Workday's `/job/<place>/<Title-Slug>_<req>`, the `/job/<req>/<Title-Slug>` of some Phenom sites and six more shapes (`_sitemap_slug_row`); a `jobdetails?id=<req>` URL, or a `/jobs/<req>` URL whose req is one to four letters, an optional dash and four or more digits, carries none, and with `--lane` its page is read for it. A posting listed under several locale paths is read once. Then the job page for lane titles. |
 | `unknown`, `unsupported`, `offlimits` | a note | Never fetched. The note is written under WALLS on every run, whatever `--only` and `--candidates` say. |
 
 ## Before you add an employer

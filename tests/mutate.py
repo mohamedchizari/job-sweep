@@ -58,7 +58,9 @@ N_REFUSED = ('        if r.status_code != 200:\n            row["_detail"] = f"H
              '        row["_detail"] = "ok"\n        if fields: fields(row, r.text)\n')
 N_KEY = "        job = jobs.setdefault(n.group(1) if n else href, [href, None])"
 N_FIRST = "        if pages == 0 and not links:"
-N_AVE = "                enrich_from_page(row, sess, _avature_place if folder else None); time.sleep(PAUSE)"
+N_AVE = "                enrich_from_page(row, sess, _avature_place if folder else _avature_detail_place); time.sleep(PAUSE)"
+N_WDL = ('        if not lane or not lane.search(row["title"]) or (cap and n >= cap): continue\n        try:\n'
+         '            dr = sess.get(cxs + row["_path"],')   # with the lines after it: the Oracle adapter has the same first line
 N_CNT = "    elif counted is not None and counted != len(rows):"
 N_SAME = "            buttons.update(t for t in texts if texts.count(t) > 1)   # a text two jobs of a page share: a button"
 N_WORDS = "        if end >= 0: job[1] = strip_html(page[gt + 1:end]) or None"
@@ -96,8 +98,9 @@ M = [
  ("avature: a picture link's empty text taken as the title", J, N_WORDS, N_WORDS.replace(" or None", "")),
  ("avature: a later link's words taken as the title", J, "        if job[1] is not None: continue\n", ""),
  ("avature: a title every job shares is kept", J, N_SAME, N_SAME.replace("texts.count(t) > 1)", "False)")),
- ("avature: City and State fields not read", J, N_AVE, N_AVE.replace("_avature_place if folder else None", "None")),
- ("avature: City and State fields read on a JobDetail board", J, N_AVE, N_AVE.replace("_avature_place if folder else None", "_avature_place")),
+ ("avature: City and State fields not read", J, N_AVE, N_AVE.replace("_avature_place if folder", "None if folder")),
+ ("avature: City and State fields read on a JobDetail board", J, N_AVE, N_AVE.replace(" if folder else _avature_detail_place", "")),
+ ("avature: a JobDetail page's header places not read by the adapter", J, N_AVE, N_AVE.replace("else _avature_detail_place", "else None")),
  ("avature: a Country field alone replaces the location", J, '    if got.get("City") or got.get("State"):', "    if got:"),
  ("avature: a State field alone is not enough", J, '    if got.get("City") or got.get("State"):', '    if got.get("City"):'),
  ("avature: the State field left out", J, 'for k in ("City", "State", "Country") if got.get(k))', 'for k in ("City", "Country") if got.get(k))'),
@@ -325,8 +328,8 @@ M = [
  ("workday split: no facet, no reason given", J, '''        why = f" ({split['problems'][0]})" if split and split["problems"] else ""''', '''        why = ""'''),
  ("workday: site-case probe off", J, "    if (first.status_code != 200 or not is_json(first)) and alt != site:", "    if False:"),
  ("workday: failed detail clears unread", J, "            if dr.status_code == 200:\n                info", "            if True:\n                info"),
- ("workday: lane filter off", J, '        if not lane or not lane.search(row["title"]) or (cap and n >= cap): continue', "        if not lane or (cap and n >= cap): continue"),
- ("workday: detail read without --lane", J, '        if not lane or not lane.search(row["title"]) or (cap and n >= cap): continue', '        if (lane and not lane.search(row["title"])) or (cap and n >= cap): continue'),
+ ("workday: lane filter off", J, N_WDL, N_WDL.replace(' or not lane.search(row["title"])', "")),
+ ("workday: detail read without --lane", J, N_WDL, N_WDL.replace('if not lane or not lane.search(row["title"])', 'if (lane and not lane.search(row["title"]))')),
  ("avature: 200-page bound off", J, "    while (not cap or off < cap) and pages < 200:", "    while (not cap or off < cap):"),
  ("avature: stop not flagged", J, N_MORE, "    if False:"),
  ("avature: lane skip off", J, '            if lane and not lane.search(row["title"]):', "            if False:"),
@@ -380,10 +383,22 @@ M = [
  ("sitemap: XML entities other than &amp; left", J, r'#[xX][0-9a-fA-F]+|amp|lt|gt|quot|apos);', r'#[xX][0-9a-fA-F]+|amp);'),
  ("sitemap: a Workday list of 99 flagged", J, "if workday_urls >= 100 else", "if workday_urls >= 50 else"),
  ("sitemap: slug titles not percent-decoded", J, r'    return re.sub(r"\s+", " ", unquote(s).replace("-", " ")).strip()', r'    return re.sub(r"\s+", " ", s.replace("-", " ")).strip()'),
+ ("sitemap: a long req of capitals and digits not read as a Phenom req", J, ' or _long_req(parts[-2])) and not', ') and not'),
+ ("sitemap: a /jobs/<req>/<title> URL not read", J, 'p[-3] == "jobs" and _REQ_LETTERED.match(p[-2])', 'p[-3] == "jobs" and False'),
+ ("sitemap: a title slug with a short number read as a req", J, r'^(?=.*\d{3})[A-Za-z]', r'^(?=.*\d)[A-Za-z]'),
+ ("sitemap: a title slug that ends in a year read as a req", J, r'(?:-[A-Za-z]{1,4})?', r'(?:-[A-Za-z]+)?'),
+ ("sitemap: a /jobs/<req> URL given a title from its path", J, '    if len(p) >= 5 and p[-2] == "jobs" and _REQ_SHORT.match(p[-1]):', '    if False:'),
+ ("sitemap: an id-and-slug segment not split", J, r'r"^(\d{5,})-([A-Za-z].*)$"', r'r"^(\d{9,})-([A-Za-z].*)$"'),
+ ("sitemap: a locale before /job/ read as a title", J, ' and not _LOCALE_SEG.match(p[-3])', ''),
+ ("sitemap: a one-word segment before /job/ read as a title", J, '"-" in p[-3] and ', ''),
+ ("sitemap: the second of two slugs alone taken as the title", J, 'title=_slug_title(p[-3] + "-" + p[-2]).title()', 'title=_slug_title(p[-2]).title()'),
+ ("sitemap: every locale of a posting read", J, '            if twin[k] and best[twin[k]][0] != k: same_req += 1; continue   # another locale of a posting that is read once\n', ''),
+ ("sitemap: the first locale read, English or not", J, 'or (en and not best[key][1])', 'or False'),
+ ("json-ld: a script type that writes its plus sign as an entity not read", J, r'application/ld(?:\+|&#x2b;|&#43;|&plus;)json', r'application/ld\+json'),
  ("enrich: the JSON-LD title overwrites a row's title", J, '            if not row.get("title") and isinstance(jp.get("title"), str) and jp["title"].strip():\n', '            if isinstance(jp.get("title"), str) and jp["title"].strip():\n'),
  # ---------------- settings
  ("settings: unknown keys accepted", S, "    stray = sorted(set(value) - KEYS[known])", "    stray = []"),
- ("settings: spec parts not checked", S, '            if parts and (len(spec.split("|")) != len(parts) or not all(p.strip() for p in spec.split("|"))):', "            if False:"),
+ ("settings: spec parts not checked", S, '            if parts and (len(sp) != len(parts) or not all(p.strip() for p in sp)):', "            if False:"),
  ("settings: unknown ats accepted", S, "            if kind not in known_ats and kind not in NOT_FETCHED:", "            if False:"),
  ("settings: blank spec accepted", S, '                or not entry["spec"].strip()):', "                or False):"),
  ("settings: words matched with \\b", S, 'return _compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(frags) + r")(?![A-Za-z0-9_])"', 'return _compile(r"\\b(?:" + "|".join(frags) + r")\\b"'),
@@ -633,9 +648,9 @@ M = [
  ('verdict: public trust not read', J, 'obtain and maintain|public trust|suitability|', 'obtain and maintain|suitability|'),
  ('verdict: suitability not read', J, 'obtain and maintain|public trust|suitability|', 'obtain and maintain|public trust|'),
  ('verdict: citizenship not read', J, 'u\\.?s\\.?\\s+citizen|', ''),
- ('verdict: obtaining read before active', J,
-  '    if CLR_ACTIVE.search(text): return "ACTIVE REQUIRED"\n    level = level_verdict(text)',
-  '    level = level_verdict(text)\n    if level == "OBTAIN" or CLR_OBTAIN.search(t or ""): return "OBTAINABLE"\n    if CLR_ACTIVE.search(text): return "ACTIVE REQUIRED"'),
+ ('verdict: an ACTIVE reading of the regex or the labelled fields not folded into OBTAINABLE', J,
+  '    return "OBTAINABLE" if v == "ACTIVE REQUIRED" else v   # held_clearance.py alone decides what must already be held', '    return v'),
+ ('verdict: held_clearance.py not asked', J, '    if held_clearance.held_required(t):\n        return "ACTIVE REQUIRED"\n', ''),
  ('verdict: the title not read', J, '            hay = f"{r[\'title\']} {r[\'text\']}"', "            hay = r['text']"),
  ('script and style bodies read as text', J, '    s = re.sub(r"<(script|style)[^>]*>.*?</\\1>", " ", s, flags=re.S | re.I)\n', ''),
  ("text band: 'to' not a joiner", J, '(?:\\.\\d\\d)?(?:\\s*(?:-|–|—|to)\\s*"', '(?:\\.\\d\\d)?(?:\\s*(?:-|–|—)\\s*"'),
@@ -660,7 +675,7 @@ M = [
  ('eightfold: reported count ignored', J, '        if cnt is not None and start >= cnt: break\n', ''),
  ('eightfold: a host with a dot not used as given', J, '    host = sub if "." in sub else f"{sub}.eightfold.ai"', '    host = f"{sub}.eightfold.ai"'),
  ('eightfold: a short list not flagged', J, '    if cnt is not None and len(rows) < cnt and not bound:', '    if False:'),
- ('workday: detail cap off', J, '        if not lane or not lane.search(row["title"]) or (cap and n >= cap): continue', '        if not lane or not lane.search(row["title"]): continue'),
+ ('workday: detail cap off', J, N_WDL, N_WDL.replace(' or (cap and n >= cap)', '')),
  ('workday: jobReqId not taken', J, '                row["req"] = info.get("jobReqId") or row["req"]\n', ''),
  ('workday: a short list not flagged', J, '    elif total is not None and len(rows) < total and not stopped:', '    elif False:'),
  ('icims: sitemap URLs that are not jobs fetched', J, 'r.text) if "/jobs/" in u]', 'r.text)]'),

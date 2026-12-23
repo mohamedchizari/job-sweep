@@ -682,7 +682,7 @@ class RouteSession:
         if "careers.example.com/portal/careers/JobDetail/" in url:
             return Resp(text=LD_PAGE)
         if url.endswith("/sitemal.xml"):
-            return Resp(text="<rss><channel><item><title>Audit Lead (Boulder, CO, US)</title><link>https://jobs.example.com/job/Boulder/Audit-Lead/39053/12345</link>"
+            return Resp(text="<rss><channel><item><title>Audit Lead (Boulder, CO, US)</title><link>https://jobs.example.com/job/Boulder/Audit-Lead/11111/12345</link>"
                              "<description><![CDATA[<p>Teaser</p>]]></description><pubDate>Mon, 21 Sep 2026 00:00:00 GMT</pubDate></item>"
                              "<item><title>Tax Senior</title><link>https://jobs.example.com/job/x/Tax/1/9</link></item></channel></rss>")
         if "jobs.example.com/job/" in url:
@@ -1337,6 +1337,13 @@ def test_adapters():
     check(row.get("location", "").endswith("; Remote"), f"avature: a TELECOMMUTE JSON-LD with a country alone keeps Remote after the header places ({row.get('location')!r})")
     row = {}; js._avature_detail_place(row, "<p>no places here</p>")
     check("location" not in row, "avature: a page that prints no place sets none")
+    class AVdetail:
+        def get(self, url, **_):
+            if "SearchJobs" in url: return Resp(text='<a href="/careers/JobDetail/Audit-Lead/1">x</a>' if "jobOffset=0" in url else "")
+            return Resp(text=empty_ld + hdr)
+    rows, note = js.avature("t", AVdetail(), cap=0)
+    check(len(rows) == 1 and rows[0].get("location", "").startswith("Springfield, Example State"),
+          f"avature: on a JobDetail board the adapter reads a page's header places when its JSON-LD names none ({rows[0].get('location') if rows else None!r}; {note})")
     # ---- sitemap rows: the title slug
     r = js._sitemap_slug_row("https://careers.example.com/job/springfield/senior-controller/12345/67890123")
     check(r["title"] == "Senior Controller" and r["req"] == "67890123", f"sitemap: a URL ending in two all-digit segments takes the title before both ({r['title']!r})")
@@ -1400,6 +1407,11 @@ def test_adapters():
     check(row["title"] == "Senior Controller" and "Springfield" in row["location"], f"enrich: an untitled row takes the JSON-LD title ({row.get('title')!r})")
     row = js.enrich_from_page(dict(req="R1", title="Kept", location="", text="", url="https://careers.example.com/x"), _One(_ld("Senior Controller")))
     check(row["title"] == "Kept", f"enrich: a row with a title keeps it ({row.get('title')!r})")
+    for plus in ("&#x2B;", "&#43;", "&plus;"):
+        row = js.enrich_from_page(dict(req="R1", title="", location="", text="", url="https://careers.example.com/x"),
+                                  _One(_ld("Senior Controller").replace("application/ld+json", "application/ld" + plus + "json")))
+        check(row["title"] == "Senior Controller" and "Springfield" in row["location"],
+              f"enrich: a JSON-LD script whose type writes the plus sign as {plus} is read ({row.get('title')!r}, {row.get('location')!r})")
     row = js.enrich_from_page(dict(req="R1", title="", location="", text="", url="https://careers.example.com/x"), _One(_ld(["Senior Controller", "Cost Analyst"])))
     check(row["title"] == "", f"enrich: a JSON-LD title that is not a string is not taken ({row.get('title')!r})")
     row = js.enrich_from_page(dict(req="R1", title="", location="", text="", url="https://careers.example.com/x"), _One(_ld("<b>Senior &amp; Controller</b>")))
@@ -1410,6 +1422,28 @@ def test_adapters():
     check(row["title"] == "Senior Controller", f"enrich: a lone surrogate in a JSON-LD title is dropped ({row.get('title')!r})")
     r = js._sitemap_slug_row("https://careers.example.com/jobs/senior-controller-springfield---co---2026-4455-jobs")
     check(r["req"] == "4455" and r["title"].startswith("Senior Controller"), f"sitemap: the title---state---year-id-jobs shape ({r['title']!r}, {r['req']!r})")
+    # more shapes seen on career sites, and the URLs next to them that must stay as they were
+    r = js._sitemap_slug_row("https://careers.example.com/global/en/job/ACMEGLOBAL00000012345EXTERNALENGLOBAL/Senior-Controller-Springfield")
+    check(r["title"] == "Senior Controller Springfield" and r["req"] == "ACMEGLOBAL00000012345EXTERNALENGLOBAL",
+          f"sitemap: a req of one long run of capitals and digits is a Phenom req ({r['title']!r}, {r['req']!r})")
+    for u, title, req in (("https://careers.example.com/en/jobs/r-000123/senior-controller/", "Senior Controller", "r-000123"),
+                          ("https://careers.example.com/nl-nl/jobs/job_posting-3-123456/cost-analyst%2C-tax/", "Cost Analyst, Tax", "job_posting-3-123456"),
+                          ("https://careers.example.com/jobs/abc-012/payroll-manager", "Payroll Manager", "abc-012"),
+                          ("https://careers.example.com/en/jobs/r123456/operating-controller/", "Operating Controller", "r123456"),
+                          ("https://careers.example.com/en/jobs/r-abc-0123/cost-manager/", "Cost Manager", "r-abc-0123"),
+                          ("https://careers.example.com/en/jobs/r-xyz0012/payroll-engineer/", "Payroll Engineer", "r-xyz0012"),
+                          ("https://careers.example.com/jobs/senior-analyst-2024/apply-now", "Senior Analyst 2024", ""),
+                          ("https://careers.example.com/jobs/analyst-2/senior-track", "Analyst 2", ""),
+                          ("https://careers.example.com/us/en/jobs/R-1234567", "", "R-1234567"),
+                          ("https://careers.example.com/careers/job/12345678-senior-controller-remote-illinois?domain=example.com", "Senior Controller Remote Illinois", "12345678"),
+                          ("https://careers.example.com/job/2026-summer-intern", "Job", ""),
+                          ("https://careers.example.com/senior-controller-tax/job/P1-1234567-0", "Senior Controller Tax", "P1-1234567-0"),
+                          ("https://careers.example.com/cost-analyst-springfield/job/0123456789ABCDEF0123456789ABCDEF", "Cost Analyst Springfield", "0123456789ABCDEF0123456789ABCDEF"),
+                          ("https://careers.example.com/en-us/job/R1234567", "Job", ""),
+                          ("https://careers.example.com/careers/job/12345", "Job", "12345"),
+                          ("http://careers.example.com/job/senior-controller/springfield-illinois/R-123456/", "Senior Controller Springfield Illinois", "R-123456")):
+        r = js._sitemap_slug_row(u)
+        check(r["title"] == title and r["req"] == req, f"sitemap: {u} -> title {title!r}, req {req!r} ({r['title']!r}, {r['req']!r})")
     # ---- jibe
     class JB:
         def __init__(self, total=3, per=2, salary=(0, 0), count=None):
@@ -1620,6 +1654,20 @@ def test_adapters():
     rows, note = js.sitemap("https://careers.example.com/sitemap.xml", site, cap=0, lane=ctl)
     check(site.got[1:] == [u10, u11] and [r.get("unread") for r in rows] == ["YES", ""],
           f"sitemap: a refused first locale leaves the second to be read ({site.got[1:]})")
+    # one posting under several locale paths: one page read, an English one when there is one; two places of one Workday req are both read
+    t1, t2, t3 = ("https://careers.example.com/nl-nl/jobs/r-000101/senior-controller/", "https://careers.example.com/en/jobs/r-000101/senior-controller/",
+                  "https://careers.example.com/en/jobs/r-000102/cost-controller/")
+    site = _Site("".join(f"<loc>{u}</loc>" for u in (t1, t2, t3)))
+    site.pages = {t1: _ld("Senior Controller"), t2: _ld("Senior Controller"), t3: _ld("Cost Controller")}
+    rows, note = js.sitemap("https://careers.example.com/sitemap.xml", site, cap=0, lane=ctl)
+    check(site.got[1:] == [t2, t3] and [r.get("unread") for r in rows] == ["YES", "", ""] and "1 more URLs for a req already read not read" in note,
+          f"sitemap: a posting listed under two locale paths is read once, the English page ({site.got[1:]}, {note})")
+    w1, w2 = ("https://acme.wd1.myworkdayjobs.com/en-US/External/job/Springfield-IL/Senior-Controller_R0001234",
+              "https://acme.wd1.myworkdayjobs.com/en-US/External/job/Chicago-IL/Senior-Controller_R0001234")
+    site = _Site(f"<loc>{w1}</loc><loc>{w2}</loc>")
+    site.pages = {w1: _ld("Senior Controller"), w2: _ld("Senior Controller")}
+    rows, note = js.sitemap("https://careers.example.com/sitemap.xml", site, cap=0, lane=ctl)
+    check(site.got[1:] == [w1, w2], f"sitemap: two places of one req are two pages, both read ({site.got[1:]})")
     # a wall: three refusals in a row end the reads
     walled = [f"https://careers.example.com/jobdetails?id=R00000{k}_en" for k in range(20, 25)]
     class _Wall:
